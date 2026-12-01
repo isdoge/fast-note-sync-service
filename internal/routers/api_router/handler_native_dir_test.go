@@ -19,12 +19,17 @@ import (
 type stubMigrationNativeDirService struct {
 	service.NativeDirectoryService
 	candidates []*dto.NativeDirectoryLegacyCandidate
+	conflicts  []*dto.NativeDirectoryConflictView
 	truncated  bool
 	err        error
 }
 
 func (s *stubMigrationNativeDirService) DetectLegacyCandidates(context.Context) ([]*dto.NativeDirectoryLegacyCandidate, bool, error) {
 	return s.candidates, s.truncated, s.err
+}
+
+func (s *stubMigrationNativeDirService) Conflicts(context.Context, uint64) ([]*dto.NativeDirectoryConflictView, error) {
+	return s.conflicts, s.err
 }
 
 // TestNativeDirectoryHandler_Vaults verifies the dedicated cross-user vault
@@ -52,6 +57,21 @@ func TestNativeDirectoryHandler_Vaults(t *testing.T) {
 		assert.Len(t, rows, 1)
 		first, _ := rows[0].(map[string]interface{})
 		assert.Equal(t, "other-vault", first["vault"])
+		mockVaultSvc.AssertExpectations(t)
+	})
+
+	t.Run("nil vault list serializes as empty array", func(t *testing.T) {
+		var empty []*dto.VaultDTO
+		mockVaultSvc.On("List", mock.Anything, int64(5)).Return(empty, nil).Once()
+
+		c, w := newAdminTestContext("GET", "/api/admin/native-directories/vaults?uid=5", "", 1)
+		handler.Vaults(c)
+
+		assertResponseCode(t, w, code.Success.Code())
+		result := decodeRes(t, w)
+		rows, ok := result["data"].([]interface{})
+		assert.True(t, ok, "data must serialize as [] rather than null")
+		assert.Empty(t, rows)
 		mockVaultSvc.AssertExpectations(t)
 	})
 
@@ -135,4 +155,21 @@ func TestNativeDirectoryHandler_MigrationCheck(t *testing.T) {
 		assert.Equal(t, true, firstCand["hasStateFile"])
 		assert.Equal(t, false, firstCand["alreadyAdopted"])
 	})
+}
+
+func TestNativeDirectoryHandler_Conflicts(t *testing.T) {
+	stubSvc := &stubMigrationNativeDirService{}
+	testApp := app.NewTestApp(&app.Services{NativeDirectoryService: stubSvc})
+	testApp.Config().User.AdminUID = 1
+	handler := NewNativeDirectoryHandler(testApp, nil)
+
+	c, w := newAdminTestContext("GET", "/api/admin/native-directories/7/conflicts", "", 1)
+	c.AddParam("id", "7")
+	handler.Conflicts(c)
+
+	assertResponseCode(t, w, code.Success.Code())
+	result := decodeRes(t, w)
+	rows, ok := result["data"].([]interface{})
+	assert.True(t, ok, "data must serialize as [] rather than null")
+	assert.Empty(t, rows)
 }

@@ -85,6 +85,9 @@ func (h *NativeDirectoryHandler) Vaults(c *gin.Context) {
 		apperrors.ErrorResponse(c, err)
 		return
 	}
+	if data == nil {
+		data = make([]*dto.VaultDTO, 0)
+	}
 	pkgapp.NewResponse(c).ToResponse(code.Success.WithData(data))
 }
 
@@ -281,6 +284,9 @@ func (h *NativeDirectoryHandler) Conflicts(c *gin.Context) {
 	if err != nil {
 		apperrors.ErrorResponse(c, err)
 		return
+	}
+	if data == nil {
+		data = make([]*dto.NativeDirectoryConflictView, 0)
 	}
 	pkgapp.NewResponse(c).ToResponse(code.Success.WithData(data))
 }
