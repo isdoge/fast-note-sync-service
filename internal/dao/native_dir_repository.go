@@ -293,6 +293,7 @@ func (r *nativeDirRepository) UpdateMapping(ctx context.Context, m *domain.Nativ
 			"include_settings": row.IncludeSettings,
 			"exclude_patterns": row.ExcludePatterns,
 			"enabled":          row.Enabled,
+			"initialized":      row.Initialized,
 			"status":           row.Status,
 			"last_scan_at":     row.LastScanAt,
 			"last_sync_at":     row.LastSyncAt,
