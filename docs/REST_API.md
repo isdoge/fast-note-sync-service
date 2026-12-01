@@ -300,6 +300,37 @@ Schema: `app.Res`
 
 ---
 
+### Get MCP config & OAuth status
+**Endpoint**: `GET /api/admin/config/mcp`
+
+Get MCP runtime configuration (`server.mcp-enabled`, default `true`, hot-reloaded) and read-only non-sensitive OAuth status (secrets and internal identifiers omitted). Requires effective administrator privileges and `x-client: WebGUI`.
+
+**Parameters**:
+| Name | In | Type | Required | Description |
+|------|----|------|----------|-------------|
+| token | header | string | ✓ | Auth Token |
+
+**Success Response (200)**:
+Schema: `app.Res` wrapping `dto.AdminMCPConfig`
+
+---
+
+### Update MCP config
+**Endpoint**: `POST /api/admin/config/mcp`
+
+Update `enabled`, `ssePingInterval` (`5..3600`), and `disableLocalhostProtection`. Requires effective administrator privileges and `x-client: WebGUI`. Changing `enabled` applies immediately without restart (`reloadRequired: false`); changing `ssePingInterval` or `disableLocalhostProtection` triggers server config reload (`reloadRequired: true`).
+
+**Parameters**:
+| Name | In | Type | Required | Description |
+|------|----|------|----------|-------------|
+| token | header | string | ✓ | Auth Token |
+| params | body | dto.AdminMCPConfigUpdateRequest | ✓ | Config Parameters |
+
+**Success Response (200)**:
+Schema: `app.Res` wrapping `dto.AdminMCPConfig`
+
+---
+
 
 
 ### Get WebGUI basic config

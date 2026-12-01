@@ -456,9 +456,18 @@ See [docs/native-directory.md](./native-directory.md) for the complete architect
 - **CLI Subcommands**:
   `native-dir status|scan|adopt|enable|disable|pause|resume|rescan|conflicts|resolve|note get|note put|file get|file put`.
 
+## MCP Service Toggle & Read-Only OAuth Status
+
+- **WebGUI Admin Endpoints** (`requireEffectiveAdmin` + `x-client: WebGUI`):
+  - `GET /api/admin/config/mcp` — returns `{ enabled, ssePingInterval, disableLocalhostProtection, extApiUrl, oauth }` (`oauth` strictly excludes secrets and internal IDs such as `stytch.secret`, `project-id`, `organization-id`, `member-id`).
+  - `POST /api/admin/config/mcp` — updates `{ enabled?, ssePingInterval?, disableLocalhostProtection? }`. Toggling `enabled` applies immediately in-place (returns HTTP `503` `{"error":"mcp_disabled"}` on `/api/mcp*` when disabled) with `reloadRequired: false`.
+
 ## New Configuration Options
 
 ```yaml
+server:
+  mcp-enabled: true                # defaults to true; hot-reloaded in-place without restart
+
 app:
   sync-exclude-system-junk: true   # reject system junk files at write entry points
 
