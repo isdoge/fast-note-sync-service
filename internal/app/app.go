@@ -202,6 +202,10 @@ func (a *App) ApplyConfigFileReload(next *AppConfig) bool {
 	nextNativeDirEnabled := next.NativeDirectory.EnabledValue()
 	nextEnabledCopy := nextNativeDirEnabled
 	a.config.NativeDirectory.Enabled = &nextEnabledCopy
+	previousMCPEnabled := a.config.Server.MCPEnabledValue()
+	nextMCPEnabled := next.Server.MCPEnabledValue()
+	nextMCPEnabledCopy := nextMCPEnabled
+	a.config.Server.MCPEnabled = &nextMCPEnabledCopy
 	a.configHotFingerprint = hot
 	a.configMu.Unlock()
 
@@ -220,7 +224,64 @@ func (a *App) ApplyConfigFileReload(next *AppConfig) bool {
 			}
 		}
 	}
+	if previousMCPEnabled != nextMCPEnabled {
+		a.logger.Info("config reload applied without restart",
+			zap.String("field", "server.mcp-enabled"),
+			zap.Bool("value", nextMCPEnabled))
+	}
 	return false
+}
+
+// IsMCPEnabled reports whether the MCP service endpoints are currently enabled.
+// IsMCPEnabled 返回 MCP 服务端点当前是否处于启用状态。
+func (a *App) IsMCPEnabled() bool {
+	if a == nil || a.config == nil {
+		return true
+	}
+	a.configMu.Lock()
+	defer a.configMu.Unlock()
+	return a.config.Server.MCPEnabledValue()
+}
+
+// UpdateMCPConfig persists MCP runtime configuration changes and reports whether
+// changing init-bound options requires a server rebuild/restart.
+// UpdateMCPConfig 持久化 MCP 运行时配置变更，并报告是否改动了需要重建/重启服务的选项。
+func (a *App) UpdateMCPConfig(enabled *bool, ssePingInterval *int, disableLocalhostProtection *bool) (bool, error) {
+	if a == nil || a.config == nil {
+		return false, fmt.Errorf("app config is nil")
+	}
+
+	a.configMu.Lock()
+	defer a.configMu.Unlock()
+
+	prevEnabled := a.config.Server.MCPEnabled
+	prevPing := a.config.Server.MCPSSEPingInterval
+	prevDisable := a.config.Server.MCPDisableLocalhostProtection
+
+	if enabled != nil {
+		v := *enabled
+		a.config.Server.MCPEnabled = &v
+	}
+	if ssePingInterval != nil {
+		a.config.Server.MCPSSEPingInterval = *ssePingInterval
+	}
+	if disableLocalhostProtection != nil {
+		a.config.Server.MCPDisableLocalhostProtection = *disableLocalhostProtection
+	}
+
+	if err := a.config.Save(); err != nil {
+		a.config.Server.MCPEnabled = prevEnabled
+		a.config.Server.MCPSSEPingInterval = prevPing
+		a.config.Server.MCPDisableLocalhostProtection = prevDisable
+		return false, err
+	}
+
+	if a.configHotFingerprint != "" {
+		hot, err := ConfigFingerprint(a.config, true)
+		return err != nil || hot != a.configHotFingerprint, nil
+	}
+	return a.config.Server.MCPSSEPingInterval != prevPing ||
+		a.config.Server.MCPDisableLocalhostProtection != prevDisable, nil
 }
 
 // Logger gets logger

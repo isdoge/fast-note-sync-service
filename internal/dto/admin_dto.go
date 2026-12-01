@@ -98,6 +98,64 @@ type AdminCloudflareConfig struct {
 	LogEnabled bool   `json:"logEnabled" form:"logEnabled"` // Whether to enable cloudflare tunnel logging // 是否开启 cloudflare 隧道日志
 }
 
+// AdminMCPOAuthSubjectMapping reports the non-sensitive subject mapping strategy for OAuth tokens.
+// AdminMCPOAuthSubjectMapping 报告 OAuth 令牌的非敏感主体映射策略。
+type AdminMCPOAuthSubjectMapping struct {
+	Mode     string `json:"mode"`
+	Claim    string `json:"claim"`
+	FixedUID int64  `json:"fixedUid"`
+}
+
+// AdminMCPOAuthStytchStatus reports read-only non-sensitive Stytch OAuth status.
+// Secrets and internal identifiers (secret, project-id, user-id, organization-id, member-id) are intentionally omitted.
+// AdminMCPOAuthStytchStatus 报告只读的非敏感 Stytch OAuth 状态（故意不暴露任何密钥或内部标识）。
+type AdminMCPOAuthStytchStatus struct {
+	Enabled          bool   `json:"enabled"`
+	Kind             string `json:"kind"`
+	Domain           string `json:"domain"`
+	SecretConfigured bool   `json:"secretConfigured"`
+}
+
+// AdminMCPOAuthStatus reports read-only non-sensitive OAuth configuration status.
+// AdminMCPOAuthStatus 报告只读的非敏感 OAuth 配置状态。
+type AdminMCPOAuthStatus struct {
+	Enabled              bool                        `json:"enabled"`
+	AllowStaticFNSToken  bool                        `json:"allowStaticFnsToken"`
+	ResourceName         string                      `json:"resourceName"`
+	Resource             string                      `json:"resource"`
+	Issuer               string                      `json:"issuer"`
+	AuthorizationServers []string                    `json:"authorizationServers"`
+	Audience             []string                    `json:"audience"`
+	Vaults               []string                    `json:"vaults"`
+	DefaultVaultName     string                      `json:"defaultVaultName"`
+	DefaultClient        string                      `json:"defaultClient"`
+	DefaultClientName    string                      `json:"defaultClientName"`
+	DefaultFNSScope      string                      `json:"defaultFnsScope"`
+	ScopesSupported      []string                    `json:"scopesSupported"`
+	RequiredScopes       []string                    `json:"requiredScopes"`
+	SubjectMapping       AdminMCPOAuthSubjectMapping `json:"subjectMapping"`
+	Stytch               AdminMCPOAuthStytchStatus   `json:"stytch"`
+}
+
+// AdminMCPConfig represents MCP runtime settings and read-only OAuth status for WebGUI admins.
+// AdminMCPConfig 表示供 WebGUI 管理员查看与修改的 MCP 运行时配置与只读 OAuth 状态。
+type AdminMCPConfig struct {
+	Enabled                    bool                `json:"enabled"`
+	SSEPingInterval            int                 `json:"ssePingInterval"`
+	DisableLocalhostProtection bool                `json:"disableLocalhostProtection"`
+	ExtApiUrl                  string              `json:"extApiUrl"`
+	ReloadRequired             bool                `json:"reloadRequired,omitempty"`
+	OAuth                      AdminMCPOAuthStatus `json:"oauth"`
+}
+
+// AdminMCPConfigUpdateRequest updates editable MCP runtime settings.
+// AdminMCPConfigUpdateRequest 更新可编辑的 MCP 运行时设置。
+type AdminMCPConfigUpdateRequest struct {
+	Enabled                    *bool `json:"enabled" form:"enabled"`
+	SSEPingInterval            *int  `json:"ssePingInterval" form:"ssePingInterval"`
+	DisableLocalhostProtection *bool `json:"disableLocalhostProtection" form:"disableLocalhostProtection"`
+}
+
 // AdminSystemInfo system information response structure
 // AdminSystemInfo 系统信息响应结构
 type AdminSystemInfo struct {

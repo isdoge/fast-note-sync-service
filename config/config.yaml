@@ -14,6 +14,9 @@ server:
   # 私有 HTTP 监听地址，主要用于监控/度量。留空则不开启。格式: :port
   # Private HTTP listen address, used for monitoring/metrics. Leave empty to disable. Format: :port
   private-http-listen: ""
+  # 是否启用 MCP 服务端点（/api/mcp 与 /api/mcp/sse），默认 true；修改为 false 会立即拒收 MCP 请求。
+  # Whether MCP service endpoints (/api/mcp and /api/mcp/sse) are enabled. Defaults to true.
+  mcp-enabled: true
   # SSE 保活心跳间隔（秒）
   # MCP SSE ping interval (seconds)
   mcp-sse-ping-interval: 30

@@ -797,6 +797,131 @@ func (h *AdminControlHandler) UpdateCloudflareConfig(c *gin.Context) {
 	response.ToResponse(code.Success.WithData(params))
 }
 
+func nonNilStrings(items []string) []string {
+	if len(items) == 0 {
+		return []string{}
+	}
+	out := make([]string, len(items))
+	copy(out, items)
+	return out
+}
+
+func buildAdminMCPConfig(cfg *app.AppConfig, enabled bool, reloadRequired bool) *dto.AdminMCPConfig {
+	oauthCfg := cfg.OAuth
+	return &dto.AdminMCPConfig{
+		Enabled:                    enabled,
+		SSEPingInterval:            cfg.Server.MCPSSEPingInterval,
+		DisableLocalhostProtection: cfg.Server.MCPDisableLocalhostProtection,
+		ExtApiUrl:                  cfg.Server.ExtApiUrl,
+		ReloadRequired:             reloadRequired,
+		OAuth: dto.AdminMCPOAuthStatus{
+			Enabled:              oauthCfg.Enabled,
+			AllowStaticFNSToken:  oauthCfg.AllowStaticFNSToken,
+			ResourceName:         oauthCfg.ResourceName,
+			Resource:             oauthCfg.Resource,
+			Issuer:               oauthCfg.Issuer,
+			AuthorizationServers: nonNilStrings(oauthCfg.AuthorizationServers),
+			Audience:             nonNilStrings(oauthCfg.Audience),
+			Vaults:               nonNilStrings(oauthCfg.Vaults),
+			DefaultVaultName:     oauthCfg.DefaultVaultName,
+			DefaultClient:        oauthCfg.DefaultClient,
+			DefaultClientName:    oauthCfg.DefaultClientName,
+			DefaultFNSScope:      oauthCfg.DefaultFNSScope,
+			ScopesSupported:      nonNilStrings(oauthCfg.ScopesSupported),
+			RequiredScopes:       nonNilStrings(oauthCfg.RequiredScopes),
+			SubjectMapping: dto.AdminMCPOAuthSubjectMapping{
+				Mode:     oauthCfg.SubjectMapping.Mode,
+				Claim:    oauthCfg.SubjectMapping.Claim,
+				FixedUID: oauthCfg.SubjectMapping.FixedUID,
+			},
+			Stytch: dto.AdminMCPOAuthStytchStatus{
+				Enabled:          oauthCfg.Stytch.Enabled,
+				Kind:             oauthCfg.Stytch.Kind,
+				Domain:           oauthCfg.Stytch.Domain,
+				SecretConfigured: strings.TrimSpace(oauthCfg.Stytch.Secret) != "",
+			},
+		},
+	}
+}
+
+// GetMCPConfig retrieves MCP runtime configuration and read-only non-sensitive OAuth status (requires admin privileges)
+// @Summary Get MCP config
+// @Description Get MCP configuration and non-sensitive OAuth status, requires admin privileges
+// @Tags Config
+// @Security UserAuthToken
+// @Produce json
+// @Success 200 {object} pkgapp.Res{data=dto.AdminMCPConfig} "Success"
+// @Failure 403 {object} pkgapp.Res "Insufficient privileges"
+// @Router /api/admin/config/mcp [get]
+func (h *AdminControlHandler) GetMCPConfig(c *gin.Context) {
+	response := pkgapp.NewResponse(c)
+	logger := h.App.Logger()
+
+	uid := pkgapp.GetUID(c)
+	if uid == 0 {
+		logger.Error("apiRouter.AdminControl.GetMCPConfig err uid=0")
+		response.ToResponse(code.ErrorInvalidUserAuthToken)
+		return
+	}
+
+	if !requireEffectiveAdmin(c.Request.Context(), h.App, uid) {
+		response.ToResponse(code.ErrorUserIsNotAdmin)
+		return
+	}
+
+	response.ToResponse(code.Success.WithData(buildAdminMCPConfig(h.App.Config(), h.App.IsMCPEnabled(), false)))
+}
+
+// UpdateMCPConfig updates editable MCP runtime configuration (requires admin privileges)
+// @Summary Update MCP config
+// @Description Update MCP runtime configuration, requires admin privileges
+// @Tags Config
+// @Security UserAuthToken
+// @Accept json
+// @Produce json
+// @Param params body dto.AdminMCPConfigUpdateRequest true "Config Parameters"
+// @Success 200 {object} pkgapp.Res{data=dto.AdminMCPConfig} "Success"
+// @Failure 403 {object} pkgapp.Res "Insufficient privileges"
+// @Router /api/admin/config/mcp [post]
+func (h *AdminControlHandler) UpdateMCPConfig(c *gin.Context) {
+	params := &dto.AdminMCPConfigUpdateRequest{}
+	response := pkgapp.NewResponse(c)
+	logger := h.App.Logger()
+
+	valid, errs := pkgapp.BindAndValid(c, params)
+	if !valid {
+		logger.Error("apiRouter.AdminControl.UpdateMCPConfig.BindAndValid err", zap.Error(errs))
+		response.ToResponse(code.ErrorInvalidParams.WithDetails(errs.ErrorsToString()).WithData(errs.MapsToString()))
+		return
+	}
+
+	uid := pkgapp.GetUID(c)
+	if uid == 0 {
+		logger.Error("apiRouter.AdminControl.UpdateMCPConfig err uid=0")
+		response.ToResponse(code.ErrorInvalidUserAuthToken)
+		return
+	}
+
+	if !requireEffectiveAdmin(c.Request.Context(), h.App, uid) {
+		response.ToResponse(code.ErrorUserIsNotAdmin)
+		return
+	}
+
+	if params.SSEPingInterval != nil && (*params.SSEPingInterval < 5 || *params.SSEPingInterval > 3600) {
+		response.ToResponse(code.ErrorInvalidParams.WithDetails("ssePingInterval must be between 5 and 3600 seconds"))
+		return
+	}
+
+	reloadRequired, err := h.App.UpdateMCPConfig(params.Enabled, params.SSEPingInterval, params.DisableLocalhostProtection)
+	if err != nil {
+		logger.Error("apiRouter.AdminControl.UpdateMCPConfig.Save err", zap.Error(err))
+		response.ToResponse(code.ErrorConfigSaveFailed)
+		return
+	}
+
+	response.ToResponse(code.Success.WithData(buildAdminMCPConfig(h.App.Config(), h.App.IsMCPEnabled(), reloadRequired)))
+}
+
 // CreateUser create a new user (requires admin privileges)
 // @Summary Create a new user
 // @Description Create a new user, requires admin privileges

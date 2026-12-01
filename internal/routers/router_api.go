@@ -280,6 +280,8 @@ func registerAPIRoutes(r *gin.Engine, appContainer *app.App, wss *pkgapp.Websock
 				webguiGroup.POST("/admin/config/user_database/test", adminControlHandler.ValidateUserDatabaseConfig)
 				webguiGroup.GET("/admin/config/cloudflare", adminControlHandler.GetCloudflareConfig)
 				webguiGroup.POST("/admin/config/cloudflare", adminControlHandler.UpdateCloudflareConfig)
+				webguiGroup.GET("/admin/config/mcp", adminControlHandler.GetMCPConfig)
+				webguiGroup.POST("/admin/config/mcp", adminControlHandler.UpdateMCPConfig)
 				webguiGroup.GET("/admin/systeminfo", adminControlHandler.GetSystemInfo)
 				webguiGroup.GET("/admin/restart", adminControlHandler.Restart)
 				webguiGroup.GET("/admin/gc", adminControlHandler.GC)

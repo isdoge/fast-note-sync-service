@@ -166,6 +166,7 @@ func ConfigFingerprint(cfg *AppConfig, ignoreAdminUID bool) (string, error) {
 	if ignoreAdminUID {
 		clone.User.AdminUID = 0
 		clone.NativeDirectory.Enabled = nil
+		clone.Server.MCPEnabled = nil
 	}
 	data, err := yaml.Marshal(&clone)
 	if err != nil {

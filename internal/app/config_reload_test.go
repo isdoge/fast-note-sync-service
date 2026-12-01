@@ -34,6 +34,9 @@ func TestConfigReloadRequiresRestart(t *testing.T) {
 	base := loadConfigForReload(t, "{}")
 	adminOnly := loadConfigForReload(t, "user:\n  admin-uid: 7\n")
 	nativeDirToggle := loadConfigForReload(t, "native-directory:\n  enabled: true\n")
+	mcpToggle := loadConfigForReload(t, "server:\n  mcp-enabled: false\n")
+	mcpPingChange := loadConfigForReload(t, "server:\n  mcp-sse-ping-interval: 45\n")
+	mcpLocalhostChange := loadConfigForReload(t, "server:\n  mcp-disable-localhost-protection: true\n")
 	allowedRootsChange := loadConfigForReload(t, "native-directory:\n  enabled: true\n  allowed-roots:\n    - /tmp\n")
 	staticChange := loadConfigForReload(t, "server:\n  http-port: \":19999\"\n")
 	combined := loadConfigForReload(t, "user:\n  admin-uid: 7\nserver:\n  http-port: \":19999\"\n")
@@ -42,6 +45,12 @@ func TestConfigReloadRequiresRestart(t *testing.T) {
 		"an admin-uid-only change must be treated as hot-reloadable")
 	require.False(t, ConfigReloadRequiresRestart(base, nativeDirToggle),
 		"toggling native-directory.enabled must be treated as hot-reloadable")
+	require.False(t, ConfigReloadRequiresRestart(base, mcpToggle),
+		"toggling server.mcp-enabled must be treated as hot-reloadable")
+	require.True(t, ConfigReloadRequiresRestart(base, mcpPingChange),
+		"changing server.mcp-sse-ping-interval must restart the server")
+	require.True(t, ConfigReloadRequiresRestart(base, mcpLocalhostChange),
+		"changing server.mcp-disable-localhost-protection must restart the server")
 	require.True(t, ConfigReloadRequiresRestart(base, allowedRootsChange),
 		"changing allowed-roots must still restart the server")
 	require.True(t, ConfigReloadRequiresRestart(base, staticChange),
@@ -108,4 +117,20 @@ func TestApplyConfigFileReload_StaticChangeRequiresRestart(t *testing.T) {
 	require.True(t, a.ApplyConfigFileReload(combined))
 	require.Equal(t, originalPort, a.config.Server.HttpPort)
 	require.Equal(t, 0, a.config.User.AdminUID)
+}
+
+func TestApplyConfigFileReload_MCPEnabledIsHot(t *testing.T) {
+	base := loadConfigForReload(t, "server: {}\n")
+	disabledCfg := loadConfigForReload(t, "server:\n  mcp-enabled: false\n")
+	enabledCfg := loadConfigForReload(t, "server:\n  mcp-enabled: true\n")
+
+	a := &App{Infra: &Infra{config: base, logger: zap.NewNop()}}
+	require.NoError(t, a.captureConfigFingerprint(base))
+	require.True(t, a.IsMCPEnabled())
+
+	require.False(t, a.ApplyConfigFileReload(disabledCfg))
+	require.False(t, a.IsMCPEnabled())
+
+	require.False(t, a.ApplyConfigFileReload(enabledCfg))
+	require.True(t, a.IsMCPEnabled())
 }
