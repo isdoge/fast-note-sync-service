@@ -16,23 +16,23 @@ native-directory:
   max-deletion-percent: 20
 ```
 
-- `enabled`：全局总开关，默认关闭。管理 API 切换后会持久化到本文件并立即生效。
+- `enabled`：全局总开关，默认关闭。管理 API 切换后会写入 `config.yaml` 并就地热生效（不中断现有服务连接）；后续通过配置文件监听也会幂等应用开关状态。
 - `allowed-roots`：唯一允许承载映射的主机目录，默认为空。为空时不能创建任何映射；不会因为打开全局开关而放开任意路径。
 - `reconcile-interval-minutes`：周期全量对账间隔，默认 10 分钟。
 - `debounce-seconds`：监听事件合并时长，默认 2 秒。
 - `max-deletions-per-cycle`、`max-deletion-percent`：删除保护阈值，默认 50 项、20%。
 
-管理 API 只能修改全局开关；允许根与阈值属于部署级配置，需编辑 `config.yaml` 后重启。
+管理 API、CLI 与 WebGUI 均要求生效管理员权限（`requireEffectiveAdmin`，多用户部署建议显式配置 `user.admin-uid`）。管理 API 只能切换全局开关与管理映射；`allowed-roots` 与保护阈值属于部署级配置，需编辑 `config.yaml` 后重启生效。
 
 ## 生命周期
 
 1. **登记映射**：`POST /api/admin/native-directories`。只登记，不扫描、不写目录。
-2. **`scan`**：只读预检，返回将要执行的动作、冲突与截断标记，不改磁盘、不改数据库。
-3. **`adopt`**：按预检结果建立基线（`initialized=true`）。只有这一步会建立基线；它本身不写目标目录，也不改服务端资源。
-4. **`enable` / `resume` / `rescan`**：未接管的映射会被拒绝（`code=555`，提示先执行 `action=adopt`）。接管后才会启动监听、周期对账与写回。
+2. **`scan`**：只读预检，返回将要执行的动作、冲突与截断标记（`truncated`），不改目标文件、不写标记、不改数据库。
+3. **`adopt`**：按预检结果建立初始基线（`initialized=true`）并写入目录标记 `.fns-native-dir/marker.json`；两侧内容不同或缺少基线的项记为冲突，**不覆盖本地文件内容或修改时间**。
+4. **`enable` / `resume` / `rescan`**：未接管的映射会被拒绝（`code=555`，提示先执行 `action=adopt`）。接管并 `enable` 后才会启动双向/只读对账、事件监听与周期同步。
 
 `disable` 只停止自动对账与监听，保留目录中的文件与全部基线状态，重新 `enable` 不会重扫基线。
-`pause` 由管理员或删除保护触发；删除保护触发时会写入 `lastError` 并停止该映射的运行时，恢复需管理员处理后再 `resume`。
+`pause` 由管理员、删除保护或挂载/标记保护触发；保护触发时会写入 `lastError` 并停止该映射的运行时，恢复需管理员处理后清理问题（如恢复 `.fns-native-dir/marker.json`）再执行 `resume`。
 删除映射（`DELETE`）只删除登记、基线与任务记录，**不会删除目录中的普通文件**。
 
 ## 对账语义
@@ -54,38 +54,45 @@ native-directory:
 - 服务端广播通过既有 WebSocket 通道发出；服务自身写入的路径会在短时间内被监听器忽略，避免自触发循环。
 - 监听器为 `radovskyb/watcher` 轮询实现（项目既有依赖），仅双向模式启用；另有启动恢复、周期对账与手动 `rescan` 作为兜底。
 - 所有映射目标必须位于 `allowed-roots` 内；符号链接在创建与写入时都会解析并校验，嵌套或相同的映射目标直接拒绝。
-- 删除保护在应用任何删除动作之前生效：超过 50 项或超过本地文件数的 20% 时暂停映射，不执行删除，并在映射状态与 `lastError` 中暴露原因。
-- 内部簿记目录 `.fns-native-dir/` 保存临时文件与本地删除的保留副本（`trash/<mappingID>/<timestamp>/...`），扫描始终跳过。
+- 删除保护在应用任何删除动作之前生效：单轮删除超过 `max-deletions-per-cycle` 或超过本地文件数的 `max-deletion-percent` 时暂停映射，不执行删除，并在映射状态与 `lastError` 中暴露原因。
+- 挂载/标记保护（Mount Guard）：每轮同步前校验映射根目录可读且 `.fns-native-dir/marker.json` 存在并与当前 `mappingId` / `uid` / `vaultId` 一致；宿主机未挂载空目录或标记缺失时立即暂停并拒绝批量删除。
+- 内部簿记目录 `.fns-native-dir/` 保存 `marker.json`、临时文件与本地删除的保留副本（`trash/<mappingID>/<timestamp>/...`），扫描始终跳过；同时自动跳过 `.git`、`.trash` 及旧版 `.fns_state.json`。
 
 ## 管理 API
 
-所有端点要求生效管理员（`requireEffectiveAdmin`），响应沿用 `{code,message,data}` 信封。
+所有端点要求生效管理员（`requireEffectiveAdmin`），Web 管理组额外要求浏览器登录会话（`x-client: WebGUI`），响应沿用 `{code,message,data}` 信封。
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/api/admin/native-directories` | 全局开关、允许根、全部映射 |
 | GET | `/api/admin/native-directories/vaults?uid=N` | 列出所选用户的笔记库（仅 WebGUI 管理员，独立于 `/api/vault`） |
-| POST | `/api/admin/native-directories/settings` | `{"enabled":true/false}`，持久化全局开关 |
+| POST | `/api/admin/native-directories/settings` | `{"enabled":true/false}`，持久化全局开关并热生效 |
 | POST | `/api/admin/native-directories` | 创建映射 |
 | GET | `/api/admin/native-directories/:id` | 单条映射与实时计数 |
-| PUT | `/api/admin/native-directories/:id` | 修改映射；已有基线时禁止更换目标 |
+| PUT | `/api/admin/native-directories/:id` | 修改映射；已有基线时禁止更换目标（`uid`/`vaultId`/目标路径） |
 | DELETE | `/api/admin/native-directories/:id` | 删除登记与状态，保留普通文件 |
 | POST | `/api/admin/native-directories/:id/actions` | `scan`/`adopt`/`enable`/`disable`/`rescan`/`pause`/`resume` |
 | GET | `/api/admin/native-directories/:id/conflicts` | 冲突列表 |
-| POST | `/api/admin/native-directories/:id/conflicts/:conflictId/actions` | `keep_server`/`keep_local`/`keep_both`/`skip` |
+| POST | `/api/admin/native-directories/:id/conflicts/:conflictId/actions` | `keep_server`/`keep_local`/`keep_both`/`skip`（只读模式禁选 `keep_local`） |
 
 创建/修改字段：`name`、`uid`、`vaultId`、`mode`（`readonly`/`bidirectional`）、`root`+`relativePath` 或 `path`、`includeNotes`、`includeAttachments`、`includeFolders`、`includeSettings`、`excludePatterns`、`enabled`。`includeNotes`/`includeAttachments`/`includeFolders` 缺省为 true，`includeSettings` 缺省为 false。
 
 映射视图包含 `initialized`、`status`、`lastScanAt`、`lastSyncAt`、`pendingCount`、`failedCount`、`conflictCount`、`lastError`。
 
-`actions` 的响应固定为 `{action, mapping, preview?}`：`preview` 仅在 `scan`/`adopt` 时返回。
+`actions` 的响应固定为 `{action, mapping, preview?}`：`preview` 在 `scan`/`adopt` 时返回；冲突处理后已解决（`resolved`）的冲突重复提交会被拒绝。
 
 ## 内置 CLI
 
-服务端二进制自带 `native-dir` 子命令，每条命令只发一次带 `Authorization: Bearer <token>` 的 HTTP 请求；不打开数据库、不启动第二守护进程、不依赖 WebGUI 专用端点。令牌只从 `--token` 或 `FNS_TOKEN` 读取，CLI 不打印、不落盘。
+服务端二进制自带 `native-dir` 子命令，每条命令通过一次带 `Authorization: Bearer <token>` 的 HTTP 请求与服务端通信；不直接打开数据库、不启动第二守护进程、不依赖 WebGUI 专用端点。令牌从 `--token` 或环境变量 `FNS_TOKEN` 读取，CLI 不打印、不落盘。
+
+> **令牌要求**：`FNS_TOKEN` 必须使用生效管理员手动签发的 **API 令牌**（`POST /api/token` 或 WebGUI 令牌管理中创建，作用域需包含 `config_rw`、`note_rw`、`file_rw` 或 `*`）。WebGUI 浏览器登录令牌（`IssueType=1`，绑定 `WebGUI` 客户端）在无头 CLI 请求中会被鉴权中间件按客户端限制（`code=314`）拒绝；非管理员令牌会被拒绝（`code=411`）。
 
 ```bash
 fns-server native-dir --server https://fns.example.com --token "$FNS_TOKEN" status
+fns-server native-dir --server ... scan --id 1
+fns-server native-dir --server ... adopt --id 1
+fns-server native-dir --server ... enable --id 1
+fns-server native-dir --server ... disable --id 1
 fns-server native-dir --server ... rescan --id 1
 fns-server native-dir --server ... pause --id 1
 fns-server native-dir --server ... resume --id 1
@@ -97,7 +104,14 @@ fns-server native-dir --server ... file get --vault notes --path attachments/a.p
 fns-server native-dir --server ... file put --vault notes --path attachments/a.png --file ./a.png
 ```
 
-`--json` 输出原始响应。CLI 侧镜像复用 `/api/cli/native-directories` 认证路由。
+`--json` 输出原始响应；`file get` 请求不存在的附件时直接失败，不会创建空的 `--out` 目标文件。CLI 管理命令复用普通鉴权路由组下的 `/api/cli/native-directories*`（需 `config_r` / `config_w` 权限及生效管理员身份）。
+
+## 从旧版 FastNodeSync-CLI 迁移与处置引导
+
+1. **先停旧客户端**：停止或暂停正在同步同一目录的旧版 Python `FastNodeSync-CLI` 进程/容器/定时任务，避免迁移期间并发写入。
+2. **配置允许根并建只读映射**：在服务端 `config.yaml` 的 `native-directory.allowed-roots` 添加父目录，开启全局开关并在 WebGUI「系统设置 → 本地目录」或 API 新建映射（建议先选 `readonly`，原目录文件无需清空）。
+3. **扫描与接管**：先执行 `scan` 查看预检清单，确认无误后执行 `adopt` 建立基线并生成 `.fns-native-dir/marker.json`；存在内容差异的文件会进入「冲突」由人工选择 `keep_server` / `keep_local` / `keep_both` / `skip`，不会按 `mtime` 盲目覆盖。
+4. **切为正式运行并清理旧服务**：`enable` 后观察 1–2 个同步周期正常，再按需将映射改为 `bidirectional` 并改用 `fns native-dir note/file` 执行脚本读写；随后卸载/禁用旧 `FastNodeSync-CLI` 的 systemd 服务、Docker 容器或 cron 任务并吊销旧专用令牌。旧目录遗留的 `.fns_state.json` 已由内置同步自动忽略，可按需手动删除。
 
 ## 实现位置
 

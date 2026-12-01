@@ -445,6 +445,17 @@ failure. Assets include `name`, `downloadUrl` and `size`.
 - `FileSyncModifyMessage` now carries `revision` for attachment create/update
   broadcasts, including REST uploads and MCP `file_write`.
 
+## Built-in Native Directory Sync & CLI
+
+See [docs/native-directory.md](./native-directory.md) for the complete architecture, lifecycle (`scan -> adopt -> enable`), safety guards, and `FastNodeSync-CLI` migration guide.
+
+- **WebGUI Admin Endpoints** (`requireEffectiveAdmin` + `x-client: WebGUI`):
+  `GET /api/admin/native-directories`, `GET /api/admin/native-directories/vaults?uid=N`, `POST /api/admin/native-directories/settings`, `POST /api/admin/native-directories`, `GET/PUT/DELETE /api/admin/native-directories/:id`, `POST /api/admin/native-directories/:id/actions`, `GET /api/admin/native-directories/:id/conflicts`, `POST /api/admin/native-directories/:id/conflicts/:conflictId/actions`.
+- **CLI Mirror Endpoints** (`requireEffectiveAdmin` + `config_r`/`config_w`, for manual admin API tokens):
+  `GET /api/cli/native-directories`, `GET /api/cli/native-directories/:id`, `POST /api/cli/native-directories/:id/actions`, `GET /api/cli/native-directories/:id/conflicts`, `POST /api/cli/native-directories/:id/conflicts/:conflictId/actions`.
+- **CLI Subcommands**:
+  `native-dir status|scan|adopt|enable|disable|pause|resume|rescan|conflicts|resolve|note get|note put|file get|file put`.
+
 ## New Configuration Options
 
 ```yaml
@@ -453,4 +464,12 @@ app:
 
 security:
   share-base-url-token: ""         # static token for POST /api/admin/share-base-url
+
+native-directory:
+  enabled: false                   # global switch (persisted and hot-reloaded)
+  allowed-roots: []                # host/container root allowlist (required to create mappings)
+  debounce-seconds: 2              # local watcher & server hook debounce window
+  reconcile-interval-minutes: 10   # periodic fallback reconciliation interval
+  max-deletions-per-cycle: 50      # deletion guard absolute limit
+  max-deletion-percent: 20         # deletion guard relative limit
 ```

@@ -1749,6 +1749,37 @@ Schema: `app.Res`
 
 ---
 
+## Native Directory APIs
+
+Built-in native directory synchronization endpoints require the effective administrator (`requireEffectiveAdmin`).
+- `/api/admin/native-directories*` sits in the WebGUI group (`x-client: WebGUI` login token).
+- `/api/cli/native-directories*` exposes the runtime subset for manual admin API tokens (`config_r` / `config_w`).
+
+For full semantics and CLI usage, see [docs/native-directory.md](./native-directory.md).
+
+### Overview & Settings (WebGUI Admin)
+- `GET /api/admin/native-directories` — returns `{ enabled, allowedRoots, mappings }`.
+- `GET /api/admin/native-directories/vaults?uid=<uid>` — lists vaults of target user UID for mapping creation.
+- `POST /api/admin/native-directories/settings` — toggles global switch `{ "enabled": true|false }` and hot-reloads in place.
+
+### Mapping CRUD & Lifecycle (WebGUI Admin)
+- `POST /api/admin/native-directories` — creates a mapping (body: `dto.NativeDirectoryMappingRequest`).
+- `GET /api/admin/native-directories/:id` — returns one `dto.NativeDirectoryMappingView`.
+- `PUT /api/admin/native-directories/:id` — updates mapping settings (target fields locked once `initialized=true`).
+- `DELETE /api/admin/native-directories/:id` — deletes mapping & sync metadata (files on disk untouched).
+- `POST /api/admin/native-directories/:id/actions` — runs `scan | adopt | enable | disable | rescan | pause | resume`.
+- `GET /api/admin/native-directories/:id/conflicts` — lists conflict items.
+- `POST /api/admin/native-directories/:id/conflicts/:conflictId/actions` — resolves conflict with `keep_server | keep_local | keep_both | skip`.
+
+### CLI Mirror Endpoints (Manual Admin API Token)
+- `GET /api/cli/native-directories`
+- `GET /api/cli/native-directories/:id`
+- `POST /api/cli/native-directories/:id/actions`
+- `GET /api/cli/native-directories/:id/conflicts`
+- `POST /api/cli/native-directories/:id/conflicts/:conflictId/actions`
+
+---
+
 ## Timestamp Format
 
 All timestamp fields (`ctime`, `mtime`, `updatedTimestamp`, `lastTime`) are **Unix timestamps in milliseconds**. When writing notes or attachments, the server tolerates second-scale values: any `ctime`/`mtime` in the range (0, 1e11) is treated as seconds and normalized to milliseconds before storage (#461).
