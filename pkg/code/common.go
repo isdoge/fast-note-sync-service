@@ -146,4 +146,13 @@ var (
 	// --- Server Upgrade Related (540-549) ---
 	ErrorUpgradeInContainer = NewError(540)
 	ErrorUpgradeInProgress  = NewError(541)
+
+	// --- Native Directory Related (550-559) ---
+	ErrorNativeDirNotFound         = NewError(550)
+	ErrorNativeDirDisabled         = NewError(551)
+	ErrorNativeDirPathNotAllowed   = NewError(552)
+	ErrorNativeDirMappingConflict  = NewError(553)
+	ErrorNativeDirMappingInUse     = NewError(554)
+	ErrorNativeDirActionInvalid    = NewError(555)
+	ErrorNativeDirConflictNotFound = NewError(556)
 )

@@ -39,6 +39,7 @@ type AppConfig struct {
 	OAuth            config.OAuthConfig            `yaml:"oauth"`
 	OIDC             config.OIDCConfig             `yaml:"oidc"`
 	AttachmentStatic config.AttachmentStaticConfig `yaml:"attachment-static"` // Attachment static access configuration // 附件模拟静态访问配置
+	NativeDirectory  config.NativeDirectoryConfig  `yaml:"native-directory"`  // Built-in native directory sync // 内置本地目录同步
 }
 
 // LoadConfig loads configuration from file

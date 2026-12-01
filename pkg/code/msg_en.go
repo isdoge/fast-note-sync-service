@@ -134,4 +134,11 @@ var en_messages = map[int]string{
 	532: "Resource content was purged after the retention period and can no longer be restored",
 	540: "Server runs in a container; update the image tag and recreate the container instead of upgrading in place",
 	541: "An upgrade is already in progress",
+	550: "Native directory mapping not found",
+	551: "The native directory feature is disabled",
+	552: "The directory is not inside an allowed root",
+	553: "The mapping path overlaps another mapping",
+	554: "The mapping is in use; delete and recreate it to change its target",
+	555: "Unsupported native directory action",
+	556: "Native directory conflict not found",
 }
