@@ -445,8 +445,8 @@ func (r *nativeDirRepository) HasPendingTask(ctx context.Context, mappingID uint
 	var count int64
 	err := r.read(ctx, func(db *gorm.DB) error {
 		return db.Model(&model.NativeDirTask{}).
-			Where("mapping_id = ? AND kind = ? AND state IN ?", mappingID, kind,
-				[]string{model.NativeDirTaskStatePending, model.NativeDirTaskStateRunning}).
+			Where("mapping_id = ? AND kind = ? AND state = ?", mappingID, kind,
+				model.NativeDirTaskStatePending).
 			Count(&count).Error
 	})
 	return count > 0, err

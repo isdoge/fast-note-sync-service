@@ -36,6 +36,8 @@ func TestNoteService_Delete_AlreadyDeleted_IsIdempotent(t *testing.T) {
 	noteRepo := new(domainmocks.MockNoteRepository)
 	vaultSvc := new(servicemocks.MockVaultService)
 	vaultSvc.On("MustGetID", mock.Anything, int64(1), "vault").Return(int64(1), nil)
+	vaultSvc.On("UpdateNoteStats", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+	noteRepo.On("CountSizeSum", mock.Anything, mock.Anything, mock.Anything).Return(&domain.CountSizeResult{}, nil).Maybe()
 
 	deletedNote := &domain.Note{
 		ID:               42,
@@ -74,6 +76,8 @@ func TestNoteService_Delete_RecordNotFound_IsIdempotent(t *testing.T) {
 	noteRepo := new(domainmocks.MockNoteRepository)
 	vaultSvc := new(servicemocks.MockVaultService)
 	vaultSvc.On("MustGetID", mock.Anything, int64(1), "vault").Return(int64(1), nil)
+	vaultSvc.On("UpdateNoteStats", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+	noteRepo.On("CountSizeSum", mock.Anything, mock.Anything, mock.Anything).Return(&domain.CountSizeResult{}, nil).Maybe()
 
 	noteRepo.On("GetByPathHashAndPathIncludeRecycle", mock.Anything, "h1", mock.Anything, int64(1), int64(1), false).
 		Return(nil, gorm.ErrRecordNotFound).Maybe()
@@ -100,6 +104,8 @@ func TestNoteService_Delete_ActiveNote_MarksDeleted(t *testing.T) {
 	shareRepo := new(domainmocks.MockUserShareRepository)
 	vaultSvc := new(servicemocks.MockVaultService)
 	vaultSvc.On("MustGetID", mock.Anything, int64(1), "vault").Return(int64(1), nil)
+	vaultSvc.On("UpdateNoteStats", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+	noteRepo.On("CountSizeSum", mock.Anything, mock.Anything, mock.Anything).Return(&domain.CountSizeResult{}, nil).Maybe()
 
 	activeNote := &domain.Note{
 		ID:       42,
@@ -134,6 +140,8 @@ func TestNoteService_Delete_DuplicateRows_PrefersLiveRow(t *testing.T) {
 	shareRepo := new(domainmocks.MockUserShareRepository)
 	vaultSvc := new(servicemocks.MockVaultService)
 	vaultSvc.On("MustGetID", mock.Anything, int64(1), "vault").Return(int64(1), nil)
+	vaultSvc.On("UpdateNoteStats", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+	noteRepo.On("CountSizeSum", mock.Anything, mock.Anything, mock.Anything).Return(&domain.CountSizeResult{}, nil).Maybe()
 
 	tombstone := &domain.Note{ID: 41, VaultID: 1, Action: domain.NoteActionDelete, Path: "a.md", PathHash: "h1"}
 	live := &domain.Note{ID: 42, VaultID: 1, Action: domain.NoteActionModify, Path: "a.md", PathHash: "h1"}

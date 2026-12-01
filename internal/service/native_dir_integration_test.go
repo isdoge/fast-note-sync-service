@@ -315,6 +315,7 @@ func TestNativeDirIntegration_AdoptSyncHookAndDeletes(t *testing.T) {
 		b, readErr := os.ReadFile(filepath.Join(mirrorDir, "笔记/你好.md"))
 		return readErr == nil && string(b) == cjkV2
 	}, 8*time.Second, 100*time.Millisecond)
+	env.waitIdle(t, created.ID)
 
 	// Normal single-file delete (<20% of >=7 baseline items) deletes from server cleanly.
 	require.NoError(t, os.Remove(filepath.Join(mirrorDir, "k5.md")))
