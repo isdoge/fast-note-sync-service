@@ -2,6 +2,7 @@ package api_router
 
 import (
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/haierkeys/fast-note-sync-service/internal/app"
@@ -56,6 +57,29 @@ func (h *NativeDirectoryHandler) Overview(c *gin.Context) {
 		return
 	}
 	data, err := h.App.NativeDirectoryService.Overview(c.Request.Context())
+	if err != nil {
+		apperrors.ErrorResponse(c, err)
+		return
+	}
+	pkgapp.NewResponse(c).ToResponse(code.Success.WithData(data))
+}
+
+// Vaults lists the vaults of the selected user for the mapping form. It is
+// deliberately separate from /api/vault: that endpoint is bound to the caller's
+// own UID and must not be widened for administrators.
+// Vaults 为映射表单列出所选用户的笔记库。它刻意独立于 /api/vault：后者固定
+// 使用调用者自己的 UID，不能为管理员放宽。
+func (h *NativeDirectoryHandler) Vaults(c *gin.Context) {
+	if !h.requireAdmin(c) {
+		return
+	}
+	raw := strings.TrimSpace(c.Query("uid"))
+	uid, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || uid <= 0 {
+		pkgapp.NewResponse(c).ToResponse(code.ErrorInvalidParams.WithDetails("uid must be a positive integer"))
+		return
+	}
+	data, err := h.App.VaultService.List(c.Request.Context(), uid)
 	if err != nil {
 		apperrors.ErrorResponse(c, err)
 		return
