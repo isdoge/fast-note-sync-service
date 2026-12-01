@@ -726,6 +726,18 @@ func (a *App) Shutdown(ctx context.Context) error {
 		a.logger.Info("All WebSocket connections closed")
 	}
 
+	// 0.05 Stop native-directory watchers and the task worker. It must happen
+	// after WebSocket connections are closed and before the business services and
+	// write queue stop, because a reconcile may still call them.
+	// 0.05 停止本地目录监听器与任务 worker。必须在 WebSocket 关闭之后、业务服务与
+	// 写队列停止之前，因为对账任务仍可能调用它们。
+	if a.Services != nil && a.NativeDirectoryService != nil {
+		a.logger.Info("Shutting down native directory service...")
+		if err := a.NativeDirectoryService.Shutdown(ctx); err != nil {
+			a.logger.Warn("Native directory service shutdown error", zap.Error(err))
+		}
+	}
+
 	// 0.1 Shutdown ShareService (sync final statistics)
 	// 0. 关闭 ShareService（同步最后的统计数据）
 	if a.ShareService != nil {

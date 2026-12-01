@@ -272,6 +272,9 @@ func (s *nativeDirService) Start(ctx context.Context) error {
 // Shutdown 停止监听器与任务 worker；运行中的任务重置为 pending，下次启动时先读取
 // 真实状态再执行。
 func (s *nativeDirService) Shutdown(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	s.startMu.Lock()
 	if !s.started {
 		s.startMu.Unlock()
@@ -291,20 +294,17 @@ func (s *nativeDirService) Shutdown(ctx context.Context) error {
 	s.mu.Unlock()
 
 	for _, rt := range runtimes {
-		select {
-		case <-rt.doneCh:
-		case <-time.After(5 * time.Second):
-			s.logger.Warn("native directory: runtime stop timed out", zap.Uint64("mappingId", rt.id))
+		if err := waitNativeDirDone(ctx, rt.doneCh, 5*time.Second); err != nil {
+			s.logger.Warn("native directory: runtime stop interrupted",
+				zap.Uint64("mappingId", rt.id), zap.Error(err))
 		}
 	}
 	s.startMu.Lock()
 	workerStarted := s.workerStarted
 	s.startMu.Unlock()
 	if workerStarted {
-		select {
-		case <-s.workerDone:
-		case <-time.After(5 * time.Second):
-			s.logger.Warn("native directory: worker stop timed out")
+		if err := waitNativeDirDone(ctx, s.workerDone, 5*time.Second); err != nil {
+			s.logger.Warn("native directory: worker stop interrupted", zap.Error(err))
 		}
 	}
 
@@ -313,6 +313,24 @@ func (s *nativeDirService) Shutdown(ctx context.Context) error {
 	}
 	s.logger.Info("native directory service stopped")
 	return nil
+}
+
+// waitNativeDirDone waits for a goroutine to finish, bounded by both the caller's
+// context and a local timeout. A canceled context must not be ignored during a
+// graceful shutdown.
+// waitNativeDirDone 等待协程结束，同时受调用方 context 与本地超时约束；优雅关闭
+// 时不能忽略已取消的 context。
+func waitNativeDirDone(ctx context.Context, done <-chan struct{}, timeout time.Duration) error {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return fmt.Errorf("timed out after %s", timeout)
+	}
 }
 
 // ---------------- admin views ----------------
