@@ -346,6 +346,9 @@ func (a *App) SetWSS(wss *pkgapp.WebsocketServer) {
 			}
 		})
 	}
+	if a.wss != nil && a.Services != nil && a.Services.NativeDirectoryService != nil {
+		a.Services.NativeDirectoryService.SetBroadcaster(a.wss)
+	}
 }
 
 // GetWSS gets WebSocket server reference

@@ -1,29 +1,31 @@
 package app
 
 import (
+	"github.com/haierkeys/fast-note-sync-service/internal/config"
 	"github.com/haierkeys/fast-note-sync-service/internal/service"
 	"go.uber.org/zap"
 )
 
 // Services encapsulates all business service instances
 type Services struct {
-	VaultService       service.VaultService
-	NoteService        service.NoteService
-	UserService        service.UserService
-	TokenService       service.TokenService
-	FileService        service.FileService
-	SettingService     service.SettingService
-	NoteHistoryService service.NoteHistoryService
-	ConflictService    service.ConflictService
-	ShareService       service.ShareService
-	NoteLinkService    service.NoteLinkService
-	FolderService      service.FolderService
-	StorageService     service.StorageService
-	BackupService      service.BackupService
-	GitSyncService     service.GitSyncService
-	CloudflareService  service.CloudflareService
-	SyncLogService     service.SyncLogService
-	OIDCService        service.OIDCService
+	VaultService           service.VaultService
+	NoteService            service.NoteService
+	UserService            service.UserService
+	TokenService           service.TokenService
+	FileService            service.FileService
+	SettingService         service.SettingService
+	NoteHistoryService     service.NoteHistoryService
+	ConflictService        service.ConflictService
+	ShareService           service.ShareService
+	NoteLinkService        service.NoteLinkService
+	FolderService          service.FolderService
+	StorageService         service.StorageService
+	BackupService          service.BackupService
+	GitSyncService         service.GitSyncService
+	CloudflareService      service.CloudflareService
+	SyncLogService         service.SyncLogService
+	OIDCService            service.OIDCService
+	NativeDirectoryService service.NativeDirectoryService
 }
 
 // initServices initializes all services
@@ -88,6 +90,21 @@ func initServices(cfg *AppConfig, infra *Infra, repos *Repositories, logger *zap
 	s.ShareService = service.NewShareService(repos.ShareRepo, infra.TokenManager, repos.NoteRepo, repos.FileRepo, repos.VaultRepo, logger, svcConfig)
 	s.NoteLinkService = service.NewNoteLinkService(repos.NoteLinkRepo, repos.NoteRepo, s.VaultService)
 	s.CloudflareService = service.NewCloudflareService(logger)
+	s.NativeDirectoryService = service.NewNativeDirectoryService(
+		repos.NativeDirRepo,
+		s.VaultService,
+		s.NoteService,
+		s.FileService,
+		s.FolderService,
+		s.SettingService,
+		logger,
+		func() config.NativeDirectoryConfig { return cfg.NativeDirectory },
+		func(enabled bool) error {
+			cfg.NativeDirectory.Enabled = &enabled
+			return cfg.Save()
+		},
+		cfg.App.TempPath,
+	)
 
 	return s
 }
