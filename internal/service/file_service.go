@@ -133,7 +133,12 @@ type fileService struct {
 	config         *ServiceConfig         // Service configuration // 服务配置
 	backupService  BackupService          // Backup service // 备份服务
 	gitSyncService GitSyncService         // Git sync service // Git 同步服务
+	onVaultUpdated func(uid, vaultID int64) // Native-directory hook // 本地目录变更通知钩子
 	countTimers    *sync.Map              // Timers for CountSizeSum debounce // CountSizeSum 防抖计时器
+}
+
+func (s *fileService) setVaultMutationHook(fn func(uid, vaultID int64)) {
+	s.onVaultUpdated = fn
 }
 
 // NewFileService creates FileService instance
@@ -398,6 +403,9 @@ func (s *fileService) UpdateOrCreate(ctx context.Context, uid int64, params *dto
 				if s.gitSyncService != nil {
 					go s.gitSyncService.NotifyUpdated(uid, vaultID)
 				}
+				if s.onVaultUpdated != nil {
+					go s.onVaultUpdated(uid, vaultID)
+				}
 				return &result{isNew: isNew, dto: s.domainToDTO(file)}, nil
 			}
 
@@ -507,6 +515,9 @@ func (s *fileService) UpdateOrCreate(ctx context.Context, uid int64, params *dto
 			if s.gitSyncService != nil {
 				go s.gitSyncService.NotifyUpdated(uid, vaultID)
 			}
+			if s.onVaultUpdated != nil {
+				go s.onVaultUpdated(uid, vaultID)
+			}
 			return &result{isNew: isNew, dto: s.domainToDTO(updated)}, nil
 		}
 
@@ -548,6 +559,9 @@ func (s *fileService) UpdateOrCreate(ctx context.Context, uid int64, params *dto
 		}
 		if s.gitSyncService != nil {
 			go s.gitSyncService.NotifyUpdated(uid, vaultID)
+		}
+		if s.onVaultUpdated != nil {
+			go s.onVaultUpdated(uid, vaultID)
 		}
 		return &result{isNew: isNew, dto: s.domainToDTO(created)}, nil
 	}
@@ -641,6 +655,9 @@ func (s *fileService) Delete(ctx context.Context, uid int64, params *dto.FileDel
 	if s.gitSyncService != nil {
 		go s.gitSyncService.NotifyUpdated(uid, vaultID)
 	}
+	if s.onVaultUpdated != nil {
+		go s.onVaultUpdated(uid, vaultID)
+	}
 	return s.domainToDTO(updated), nil
 }
 
@@ -699,6 +716,9 @@ func (s *fileService) Restore(ctx context.Context, uid int64, params *dto.FileRe
 	}
 	if s.gitSyncService != nil {
 		go s.gitSyncService.NotifyUpdated(uid, vaultID)
+	}
+	if s.onVaultUpdated != nil {
+		go s.onVaultUpdated(uid, vaultID)
 	}
 	return s.domainToDTO(updated), nil
 }
@@ -1216,6 +1236,9 @@ func (s *fileService) Rename(ctx context.Context, uid int64, params *dto.FileRen
 		if s.gitSyncService != nil {
 			go s.gitSyncService.NotifyUpdated(uid, vaultID)
 		}
+		if s.onVaultUpdated != nil {
+			go s.onVaultUpdated(uid, vaultID)
+		}
 
 		return &result{oldFile: s.domainToDTO(oldFile), newFile: s.domainToDTO(newFileCreated)}, nil
 	})
@@ -1245,6 +1268,7 @@ func (s *fileService) WithClient(clientType, name, version string) FileService {
 		config:         s.config,
 		backupService:  s.backupService,
 		gitSyncService: s.gitSyncService,
+		onVaultUpdated: s.onVaultUpdated,
 		countTimers:    s.countTimers, // Share the same timer map // 共享同一个计时器 map
 	}
 }

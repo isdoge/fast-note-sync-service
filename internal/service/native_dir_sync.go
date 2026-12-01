@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 	"github.com/haierkeys/fast-note-sync-service/pkg/code"
 	"github.com/haierkeys/fast-note-sync-service/pkg/util"
 	"go.uber.org/zap"
+	"gorm.io/gorm"
 )
 
 // nativeDirPlanRenameSkipped marks the delete/upload pair that was folded into
@@ -53,6 +55,12 @@ func (s *nativeDirService) reconcileLocked(ctx context.Context, m *domain.Native
 	if rt == nil || rt.isStopped() {
 		return nil, nil
 	}
+	rt.reconciling.Add(1)
+	defer rt.reconciling.Add(-1)
+
+	if err := s.verifyMountAndMarker(ctx, m, rt); err != nil {
+		return nil, err
+	}
 
 	m.Status = domain.NativeDirStatusRunning
 	_ = s.repo.UpdateMapping(ctx, m)
@@ -77,7 +85,16 @@ func (s *nativeDirService) reconcileLocked(ctx context.Context, m *domain.Native
 		s.setStatus(ctx, m, domain.NativeDirStatusError, err.Error())
 		return nil, err
 	}
+	baselineCount := 0
+	for _, it := range items {
+		if it != nil && it.Kind != domain.NativeDirKindFolder && it.BaseHash != "" {
+			baselineCount++
+		}
+	}
 	plan.Total = total
+	if baselineCount > plan.Total {
+		plan.Total = baselineCount
+	}
 	detectRenameActions(plan)
 
 	if err := s.applyDeletionGuard(ctx, m, plan, rt); err != nil {
@@ -132,6 +149,10 @@ func (s *nativeDirService) applyDeletionGuard(ctx context.Context, m *domain.Nat
 	reason := fmt.Sprintf("deletion guard: %d deletions (%d%%, %d local files) exceed limits (%d items / %d%%); mapping paused, no deletion applied",
 		plan.Deletions, percent, total, maxItems, maxPercent)
 	s.logger.Warn("native directory: deletion guard paused mapping", zap.Uint64("mappingId", m.ID), zap.String("reason", reason))
+	return s.pauseByGuard(ctx, m, rt, reason)
+}
+
+func (s *nativeDirService) pauseByGuard(ctx context.Context, m *domain.NativeDirMapping, rt *nativeDirRuntime, reason string) error {
 	m.Status = domain.NativeDirStatusPaused
 	m.LastError = reason
 	if err := s.repo.UpdateMapping(ctx, m); err != nil {
@@ -146,6 +167,70 @@ func (s *nativeDirService) applyDeletionGuard(ctx context.Context, m *domain.Nat
 	return &errNativeDirGuardPaused{Reason: reason}
 }
 
+type nativeDirMarker struct {
+	MappingID uint64 `json:"mappingId"`
+	UID       int64  `json:"uid"`
+	VaultID   int64  `json:"vaultId"`
+	CreatedAt string `json:"createdAt"`
+}
+
+func nativeDirMarkerPath(m *domain.NativeDirMapping) string {
+	return filepath.Join(m.Path, nativeDirInternalDir, "marker.json")
+}
+
+func writeNativeDirMarker(m *domain.NativeDirMapping) error {
+	if m == nil || strings.TrimSpace(m.Path) == "" {
+		return nil
+	}
+	if err := os.MkdirAll(m.Path, 0o755); err != nil {
+		return err
+	}
+	internalDir := filepath.Join(m.Path, nativeDirInternalDir)
+	if err := os.MkdirAll(internalDir, 0o700); err != nil {
+		return err
+	}
+	payload, err := json.MarshalIndent(&nativeDirMarker{
+		MappingID: m.ID,
+		UID:       m.UID,
+		VaultID:   m.VaultID,
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	}, "", "  ")
+	if err != nil {
+		return err
+	}
+	return nativeDirWriteFileAtomic(nativeDirMarkerPath(m), payload, 0)
+}
+
+func (s *nativeDirService) verifyMountAndMarker(ctx context.Context, m *domain.NativeDirMapping, rt *nativeDirRuntime) error {
+	if m == nil {
+		return nil
+	}
+	info, err := os.Lstat(m.Path)
+	if err != nil {
+		return s.pauseByGuard(ctx, m, rt, fmt.Sprintf("mount guard: mapping directory %q is unavailable (%v); mapping paused", m.Path, err))
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return s.pauseByGuard(ctx, m, rt, fmt.Sprintf("mount guard: mapping path %q is not a directory; mapping paused", m.Path))
+	}
+	if !m.Initialized {
+		return nil
+	}
+	markerPath := nativeDirMarkerPath(m)
+	raw, err := os.ReadFile(markerPath)
+	if err != nil {
+		return s.pauseByGuard(ctx, m, rt, fmt.Sprintf("mount guard: missing or unreadable marker %q (%v); mapping paused to protect data", markerPath, err))
+	}
+	var marker nativeDirMarker
+	if err := json.Unmarshal(raw, &marker); err != nil {
+		return s.pauseByGuard(ctx, m, rt, fmt.Sprintf("mount guard: invalid marker %q (%v); mapping paused", markerPath, err))
+	}
+	if marker.MappingID != m.ID || marker.UID != m.UID || marker.VaultID != m.VaultID {
+		return s.pauseByGuard(ctx, m, rt, fmt.Sprintf("mount guard: marker mismatch (got mapping=%d uid=%d vault=%d, want mapping=%d uid=%d vault=%d); mapping paused",
+			marker.MappingID, marker.UID, marker.VaultID, m.ID, m.UID, m.VaultID))
+	}
+	return nil
+}
+
 // applyPlan applies every planned action. Failures are collected per path so one
 // bad file cannot block the rest of the batch.
 // applyPlan 应用全部计划动作。失败按路径收集，单个坏文件不会阻塞整批。
@@ -155,6 +240,16 @@ func (s *nativeDirService) applyPlan(ctx context.Context, m *domain.NativeDirMap
 		pi, pj := nativeDirActionPriority(ordered[i].Action), nativeDirActionPriority(ordered[j].Action)
 		if pi != pj {
 			return pi < pj
+		}
+		if ordered[i].Action == nativeDirPlanRmdir {
+			di, dj := strings.Count(ordered[i].Path, "/"), strings.Count(ordered[j].Path, "/")
+			if di != dj {
+				return di > dj
+			}
+			if len(ordered[i].Path) != len(ordered[j].Path) {
+				return len(ordered[i].Path) > len(ordered[j].Path)
+			}
+			return ordered[i].Path > ordered[j].Path
 		}
 		return ordered[i].Path < ordered[j].Path
 	})
@@ -250,9 +345,6 @@ func (s *nativeDirService) applyAction(ctx context.Context, m *domain.NativeDirM
 	case nativeDirPlanPrune:
 		return s.repo.DeleteItem(ctx, m.ID, a.Path)
 	case nativeDirPlanIgnore, nativeDirPlanRenameSkipped:
-		if a.Local != nil && a.Server != nil && a.Local.Hash != "" && a.Server.Hash != "" {
-			return s.markSynced(ctx, m, a)
-		}
 		return nil
 	}
 	return nil
@@ -360,9 +452,10 @@ func (s *nativeDirService) materializeResource(ctx context.Context, m *domain.Na
 	}
 
 	var serverHash string
+	pathHash := firstNonEmpty(a.Server.PathHash, util.EncodeHash32(a.Server.Path))
 	switch a.Kind {
 	case domain.NativeDirKindNote:
-		note, err := s.noteSvc.Get(ctx, m.UID, &dto.NoteGetRequest{Vault: m.VaultName, Path: a.Server.Path, PathHash: a.Server.PathHash})
+		note, err := s.noteSvc.Get(ctx, m.UID, &dto.NoteGetRequest{Vault: m.VaultName, Path: a.Server.Path, PathHash: pathHash})
 		if err != nil {
 			return err
 		}
@@ -372,9 +465,9 @@ func (s *nativeDirService) materializeResource(ctx context.Context, m *domain.Na
 		}
 		serverHash = note.ContentHash
 		if serverHash == "" {
-			serverHash = hashBytes(data)
+			serverHash = nativeDirHashBytes(data, domain.NativeDirKindNote)
 		}
-		localHash, hashErr := util.EncodeHash32File(abs)
+		localHash, hashErr := nativeDirHashFile(abs, domain.NativeDirKindNote)
 		if hashErr != nil {
 			return hashErr
 		}
@@ -386,7 +479,7 @@ func (s *nativeDirService) materializeResource(ctx context.Context, m *domain.Na
 		s.suppressPaths(rt, a.Path)
 		return nil
 	case domain.NativeDirKindFile:
-		rc, _, _, _, err := s.fileSvc.GetContent(ctx, m.UID, &dto.FileGetRequest{Vault: m.VaultName, Path: a.Server.Path, PathHash: a.Server.PathHash})
+		rc, _, _, _, err := s.fileSvc.GetContent(ctx, m.UID, &dto.FileGetRequest{Vault: m.VaultName, Path: a.Server.Path, PathHash: pathHash})
 		if err != nil {
 			return err
 		}
@@ -395,7 +488,7 @@ func (s *nativeDirService) materializeResource(ctx context.Context, m *domain.Na
 			return err
 		}
 		serverHash = a.Server.Hash
-		localHash, hashErr := util.EncodeHash32File(abs)
+		localHash, hashErr := nativeDirHashFile(abs, domain.NativeDirKindFile)
 		if hashErr != nil {
 			return hashErr
 		}
@@ -407,7 +500,7 @@ func (s *nativeDirService) materializeResource(ctx context.Context, m *domain.Na
 		s.suppressPaths(rt, a.Path)
 		return nil
 	case domain.NativeDirKindSetting:
-		setting, err := s.settingSvc.Get(ctx, m.UID, &dto.SettingGetRequest{Vault: m.VaultName, Path: a.Server.Path, PathHash: a.Server.PathHash})
+		setting, err := s.settingSvc.Get(ctx, m.UID, &dto.SettingGetRequest{Vault: m.VaultName, Path: a.Server.Path, PathHash: pathHash})
 		if err != nil {
 			return err
 		}
@@ -419,7 +512,10 @@ func (s *nativeDirService) materializeResource(ctx context.Context, m *domain.Na
 			return err
 		}
 		serverHash = setting.ContentHash
-		localHash, hashErr := util.EncodeHash32File(abs)
+		if serverHash == "" {
+			serverHash = nativeDirHashBytes(data, domain.NativeDirKindSetting)
+		}
+		localHash, hashErr := nativeDirHashFile(abs, domain.NativeDirKindSetting)
 		if hashErr != nil {
 			return hashErr
 		}
@@ -471,9 +567,164 @@ func nativeDirPersistMaterialized(ctx context.Context, s *nativeDirService, m *d
 
 // ---------------- upload ----------------
 
+func (s *nativeDirService) fetchServerEntry(ctx context.Context, m *domain.NativeDirMapping, path, kind string) (*nativeDirServerEntry, error) {
+	pathHash := util.EncodeHash32(path)
+	switch kind {
+	case domain.NativeDirKindNote:
+		_, note, _, err := s.noteSvc.UpdateCheckWithNote(ctx, m.UID, &dto.NoteUpdateCheckRequest{
+			Vault:       m.VaultName,
+			Path:        path,
+			PathHash:    pathHash,
+			ContentHash: "__native_dir_probe__",
+		})
+		if err != nil {
+			return nil, err
+		}
+		if note == nil {
+			return nil, nil
+		}
+		return &nativeDirServerEntry{
+			Kind:      domain.NativeDirKindNote,
+			Path:      path,
+			PathHash:  note.PathHash,
+			ID:        note.ID,
+			Hash:      note.ContentHash,
+			Revision:  note.Revision,
+			Ctime:     note.Ctime,
+			Mtime:     note.Mtime,
+			Tombstone: note.Action == domain.NoteActionDelete,
+		}, nil
+	case domain.NativeDirKindFile:
+		f, err := s.fileSvc.Get(ctx, m.UID, &dto.FileGetRequest{Vault: m.VaultName, Path: path, PathHash: pathHash})
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, code.ErrorFileNotFound) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		if f == nil {
+			return nil, nil
+		}
+		return &nativeDirServerEntry{
+			Kind:      domain.NativeDirKindFile,
+			Path:      path,
+			PathHash:  f.PathHash,
+			ID:        f.ID,
+			Hash:      f.ContentHash,
+			Revision:  f.Revision,
+			Ctime:     f.Ctime,
+			Mtime:     f.Mtime,
+			Tombstone: f.Action == string(domain.FileActionDelete),
+		}, nil
+	case domain.NativeDirKindSetting:
+		st, err := s.settingSvc.Get(ctx, m.UID, &dto.SettingGetRequest{Vault: m.VaultName, Path: path, PathHash: pathHash})
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, code.ErrorSettingNotFound) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		if st == nil {
+			return nil, nil
+		}
+		return &nativeDirServerEntry{
+			Kind:      domain.NativeDirKindSetting,
+			Path:      path,
+			PathHash:  st.PathHash,
+			ID:        st.ID,
+			Hash:      st.ContentHash,
+			Revision:  st.Revision,
+			Ctime:     st.Ctime,
+			Mtime:     st.Mtime,
+			Tombstone: st.Action == string(domain.SettingActionDelete),
+		}, nil
+	case domain.NativeDirKindFolder:
+		fd, err := s.folderSvc.Get(ctx, m.UID, &dto.FolderGetRequest{Vault: m.VaultName, Path: path, PathHash: pathHash})
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, code.ErrorFolderNotFound) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		if fd == nil {
+			return nil, nil
+		}
+		return &nativeDirServerEntry{
+			Kind:      domain.NativeDirKindFolder,
+			Path:      path,
+			PathHash:  fd.PathHash,
+			ID:        fd.ID,
+			Revision:  fd.Revision,
+			Ctime:     fd.Ctime,
+			Mtime:     fd.Mtime,
+			Tombstone: fd.Action == string(domain.FolderActionDelete),
+		}, nil
+	default:
+		return nil, nil
+	}
+}
+
+func (s *nativeDirService) prepareUploadBaseline(ctx context.Context, m *domain.NativeDirMapping, a *nativeDirPlanAction, kind, localHash string, localMtime int64, conflictResolved bool) (int64, int64, *dto.BaselineCommit, bool, error) {
+	ctime := localMtime
+	mtime := localMtime
+	base := &dto.BaselineCommit{IsConflictResolved: conflictResolved}
+	se, err := s.fetchServerEntry(ctx, m, a.Path, kind)
+	if err != nil {
+		return 0, 0, nil, false, err
+	}
+	if se != nil {
+		if se.Ctime > 0 {
+			ctime = se.Ctime
+		}
+		if se.Tombstone {
+			if !conflictResolved {
+				return 0, 0, nil, true, s.recordConflict(ctx, m, a.Path, a.Kind, dto.SyncConflictReasonRemoteDeleted, a.Item, se, a.Local)
+			}
+			if se.Hash == localHash {
+				nowMs := time.Now().UnixMilli()
+				if nowMs > mtime {
+					mtime = nowMs
+				}
+			}
+			if a.Item != nil {
+				base.HasBase = a.Item.BaseHash != ""
+				base.BaseHash = a.Item.BaseHash
+			}
+			base.BaseRevision = se.Revision
+			return ctime, mtime, base, false, nil
+		}
+		if !conflictResolved {
+			if a.Item == nil || a.Item.BaseHash == "" {
+				return 0, 0, nil, true, s.recordConflict(ctx, m, a.Path, a.Kind, dto.SyncConflictReasonNoBaseline, a.Item, se, a.Local)
+			}
+			if se.Hash != a.Item.BaseHash {
+				return 0, 0, nil, true, s.recordConflict(ctx, m, a.Path, a.Kind, dto.SyncConflictReasonBothModified, a.Item, se, a.Local)
+			}
+			base.HasBase = true
+			base.BaseHash = a.Item.BaseHash
+		} else if a.Item != nil && a.Item.BaseHash != "" {
+			base.HasBase = true
+			base.BaseHash = a.Item.BaseHash
+		}
+		base.BaseRevision = se.Revision
+		return ctime, mtime, base, false, nil
+	}
+	if !conflictResolved && a.Item != nil && a.Item.BaseHash != "" {
+		return 0, 0, nil, true, s.recordConflict(ctx, m, a.Path, a.Kind, dto.SyncConflictReasonServerMissing, a.Item, nil, a.Local)
+	}
+	return ctime, mtime, base, false, nil
+}
+
 func (s *nativeDirService) uploadResource(ctx context.Context, m *domain.NativeDirMapping, rt *nativeDirRuntime, a *nativeDirPlanAction) error {
+	return s.uploadResourceWithOptions(ctx, m, rt, a, false)
+}
+
+func (s *nativeDirService) uploadResourceWithOptions(ctx context.Context, m *domain.NativeDirMapping, rt *nativeDirRuntime, a *nativeDirPlanAction, conflictResolved bool) error {
 	if a.Local == nil {
 		return nil
+	}
+	if a.Kind == domain.NativeDirKindFolder {
+		return s.uploadFolder(ctx, m, rt, a, conflictResolved)
 	}
 	abs := a.Local.Abs
 	if abs == "" {
@@ -483,65 +734,70 @@ func (s *nativeDirService) uploadResource(ctx context.Context, m *domain.NativeD
 			return err
 		}
 	}
+	info, err := os.Lstat(abs)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return code.ErrorNativeDirPathNotAllowed.WithDetails(a.Path)
+	}
+
+	if a.Kind == domain.NativeDirKindFile {
+		hash, err := nativeDirHashFile(abs, domain.NativeDirKindFile)
+		if err != nil {
+			return err
+		}
+		if a.Local.Hash != "" && hash != a.Local.Hash {
+			return nil
+		}
+		a.Local.Size = info.Size()
+		a.Local.Mtime = info.ModTime().UnixMilli()
+		return s.uploadFile(ctx, m, rt, a, abs, hash, conflictResolved)
+	}
+
 	data, err := os.ReadFile(abs)
 	if err != nil {
 		return err
 	}
 	// Re-read the current state right before writing: the plan may be seconds old.
 	// 写入前重新读取当前状态：计划可能已是数秒前的。
-	hash := hashBytes(data)
-	if a.Kind == domain.NativeDirKindFile || a.Kind == domain.NativeDirKindSetting {
-		hash = util.EncodeHash32Bytes(data)
-	}
+	hash := nativeDirHashBytes(data, a.Kind)
 	if a.Local.Hash != "" && hash != a.Local.Hash {
 		// The file changed after planning; leave it for the next cycle.
 		// 计划后文件又变了，留给下一轮。
 		return nil
 	}
+	a.Local.Size = info.Size()
+	a.Local.Mtime = info.ModTime().UnixMilli()
 
 	switch a.Kind {
 	case domain.NativeDirKindNote:
-		return s.uploadNote(ctx, m, rt, a, data, hash)
-	case domain.NativeDirKindFile:
-		return s.uploadFile(ctx, m, rt, a, abs, hash)
+		return s.uploadNote(ctx, m, rt, a, data, hash, conflictResolved)
 	case domain.NativeDirKindSetting:
-		return s.uploadSetting(ctx, m, rt, a, data, hash)
-	case domain.NativeDirKindFolder:
-		return s.uploadFolder(ctx, m, rt, a)
+		return s.uploadSetting(ctx, m, rt, a, data, hash, conflictResolved)
 	}
 	return nil
 }
 
-func (s *nativeDirService) uploadNote(ctx context.Context, m *domain.NativeDirMapping, rt *nativeDirRuntime, a *nativeDirPlanAction, data []byte, hash string) error {
-	current, getErr := s.noteSvc.Get(ctx, m.UID, &dto.NoteGetRequest{Vault: m.VaultName, Path: a.Path})
-	ctime := a.Local.Mtime
-	base := &dto.BaselineCommit{}
-	if getErr == nil && current != nil {
-		if a.Item == nil || a.Item.BaseHash == "" {
-			return s.recordConflict(ctx, m, a.Path, a.Kind, dto.SyncConflictReasonNoBaseline, a.Item, nil, a.Local)
-		}
-		if current.ContentHash != a.Item.BaseHash {
-			return s.recordConflict(ctx, m, a.Path, a.Kind, dto.SyncConflictReasonBothModified, a.Item, &nativeDirServerEntry{Hash: current.ContentHash, Revision: current.Revision}, a.Local)
-		}
-		base.HasBase = true
-		base.BaseHash = a.Item.BaseHash
-		base.BaseRevision = current.Revision
-		ctime = current.Ctime
-	} else if a.Item != nil && a.Item.BaseHash != "" {
-		// The server row disappeared after the plan; re-read says it is gone.
-		// 计划后服务端行已消失（重新读取确认），按双方都改处理。
-		return s.recordConflict(ctx, m, a.Path, a.Kind, dto.SyncConflictReasonServerMissing, a.Item, nil, a.Local)
+func (s *nativeDirService) uploadNote(ctx context.Context, m *domain.NativeDirMapping, rt *nativeDirRuntime, a *nativeDirPlanAction, data []byte, hash string, conflictResolved bool) error {
+	ctime, mtime, base, conflict, err := s.prepareUploadBaseline(ctx, m, a, domain.NativeDirKindNote, hash, a.Local.Mtime, conflictResolved)
+	if conflict || err != nil {
+		return err
 	}
 
 	req := &dto.NoteModifyOrCreateRequest{
-		Vault:       m.VaultName,
-		Path:        a.Path,
-		PathHash:    util.EncodeHash32(a.Path),
-		Content:     string(data),
-		ContentHash: hash,
-		Ctime:       ctime,
-		Mtime:       a.Local.Mtime,
-		Baseline:    base,
+		Vault:              m.VaultName,
+		Path:               a.Path,
+		PathHash:           util.EncodeHash32(a.Path),
+		BaseHash:           base.BaseHash,
+		BaseHashMissing:    !base.HasBase,
+		BaseRevision:       base.BaseRevision,
+		IsConflictResolved: base.IsConflictResolved,
+		Content:            string(data),
+		ContentHash:        hash,
+		Ctime:              ctime,
+		Mtime:              mtime,
+		Baseline:           base,
 	}
 	_, note, err := s.noteSvc.ModifyOrCreate(ctx, m.UID, req, false)
 	if err != nil {
@@ -555,24 +811,10 @@ func (s *nativeDirService) uploadNote(ctx context.Context, m *domain.NativeDirMa
 	return s.markUploaded(ctx, m, a, note.ContentHash, note.Revision, note.ID, note.PathHash, note.Mtime)
 }
 
-func (s *nativeDirService) uploadFile(ctx context.Context, m *domain.NativeDirMapping, rt *nativeDirRuntime, a *nativeDirPlanAction, abs, hash string) error {
-	current, getErr := s.fileSvc.Get(ctx, m.UID, &dto.FileGetRequest{Vault: m.VaultName, Path: a.Path})
-	ctime := a.Local.Mtime
-	base := &dto.BaselineCommit{}
-	if getErr == nil && current != nil {
-		if a.Item == nil || a.Item.BaseHash == "" {
-			return s.recordConflict(ctx, m, a.Path, a.Kind, dto.SyncConflictReasonNoBaseline, a.Item, nil, a.Local)
-		}
-		if current.ContentHash != a.Item.BaseHash {
-			return s.recordConflict(ctx, m, a.Path, a.Kind, dto.SyncConflictReasonBothModified, a.Item,
-				&nativeDirServerEntry{Hash: current.ContentHash, Revision: current.Revision}, a.Local)
-		}
-		base.HasBase = true
-		base.BaseHash = a.Item.BaseHash
-		base.BaseRevision = current.Revision
-		ctime = current.Ctime
-	} else if a.Item != nil && a.Item.BaseHash != "" {
-		return s.recordConflict(ctx, m, a.Path, a.Kind, dto.SyncConflictReasonServerMissing, a.Item, nil, a.Local)
+func (s *nativeDirService) uploadFile(ctx context.Context, m *domain.NativeDirMapping, rt *nativeDirRuntime, a *nativeDirPlanAction, abs, hash string, conflictResolved bool) error {
+	ctime, mtime, base, conflict, err := s.prepareUploadBaseline(ctx, m, a, domain.NativeDirKindFile, hash, a.Local.Mtime, conflictResolved)
+	if conflict || err != nil {
+		return err
 	}
 
 	tmpDir := s.setTempPath(s.tempPath)
@@ -599,23 +841,28 @@ func (s *nativeDirService) uploadFile(ctx context.Context, m *domain.NativeDirMa
 	if closeErr != nil {
 		return closeErr
 	}
-	if copiedHash, err := util.EncodeHash32File(tmpPath); err == nil && copiedHash != hash {
+	copiedHash, err := util.EncodeHash32File(tmpPath)
+	if err != nil {
+		return err
+	}
+	if copiedHash != hash {
 		return fmt.Errorf("temporary copy hash mismatch: %s != %s", copiedHash, hash)
 	}
 
 	req := &dto.FileUpdateRequest{
-		Vault:           m.VaultName,
-		Path:            a.Path,
-		PathHash:        util.EncodeHash32(a.Path),
-		ContentHash:     hash,
-		SavePath:        tmpPath,
-		Size:            a.Local.Size,
-		Ctime:           ctime,
-		Mtime:           a.Local.Mtime,
-		BaseHash:        base.BaseHash,
-		BaseHashMissing: !base.HasBase,
-		BaseRevision:    base.BaseRevision,
-		Baseline:        base,
+		Vault:              m.VaultName,
+		Path:               a.Path,
+		PathHash:           util.EncodeHash32(a.Path),
+		ContentHash:        hash,
+		SavePath:           tmpPath,
+		Size:               a.Local.Size,
+		Ctime:              ctime,
+		Mtime:              mtime,
+		BaseHash:           base.BaseHash,
+		BaseHashMissing:    !base.HasBase,
+		BaseRevision:       base.BaseRevision,
+		IsConflictResolved: base.IsConflictResolved,
+		Baseline:           base,
 	}
 	_, file, err := s.fileSvc.UpdateOrCreate(ctx, m.UID, req, false)
 	if err != nil {
@@ -625,42 +872,29 @@ func (s *nativeDirService) uploadFile(ctx context.Context, m *domain.NativeDirMa
 		return nil
 	}
 	s.suppressPaths(rt, a.Path)
-	s.broadcast(m.UID, code.Success.WithData(file).WithVault(m.VaultName), "FileSyncUpdate")
+	s.broadcast(m.UID, code.Success.WithData(file.ToSyncModifyMessage()).WithVault(m.VaultName), "FileSyncUpdate")
 	return s.markUploaded(ctx, m, a, file.ContentHash, file.Revision, file.ID, file.PathHash, file.Mtime)
 }
 
-func (s *nativeDirService) uploadSetting(ctx context.Context, m *domain.NativeDirMapping, rt *nativeDirRuntime, a *nativeDirPlanAction, data []byte, hash string) error {
-	current, getErr := s.settingSvc.Get(ctx, m.UID, &dto.SettingGetRequest{Vault: m.VaultName, Path: a.Path})
-	ctime := a.Local.Mtime
-	base := &dto.BaselineCommit{}
-	if getErr == nil && current != nil {
-		if a.Item == nil || a.Item.BaseHash == "" {
-			return s.recordConflict(ctx, m, a.Path, a.Kind, dto.SyncConflictReasonNoBaseline, a.Item, nil, a.Local)
-		}
-		if current.ContentHash != a.Item.BaseHash {
-			return s.recordConflict(ctx, m, a.Path, a.Kind, dto.SyncConflictReasonBothModified, a.Item,
-				&nativeDirServerEntry{Hash: current.ContentHash, Revision: current.Revision}, a.Local)
-		}
-		base.HasBase = true
-		base.BaseHash = a.Item.BaseHash
-		base.BaseRevision = current.Revision
-		ctime = current.Ctime
-	} else if a.Item != nil && a.Item.BaseHash != "" {
-		return s.recordConflict(ctx, m, a.Path, a.Kind, dto.SyncConflictReasonServerMissing, a.Item, nil, a.Local)
+func (s *nativeDirService) uploadSetting(ctx context.Context, m *domain.NativeDirMapping, rt *nativeDirRuntime, a *nativeDirPlanAction, data []byte, hash string, conflictResolved bool) error {
+	ctime, mtime, base, conflict, err := s.prepareUploadBaseline(ctx, m, a, domain.NativeDirKindSetting, hash, a.Local.Mtime, conflictResolved)
+	if conflict || err != nil {
+		return err
 	}
 
 	req := &dto.SettingModifyOrCreateRequest{
-		Vault:           m.VaultName,
-		Path:            a.Path,
-		PathHash:        util.EncodeHash32(a.Path),
-		Content:         util.EncodeSettingContentBytes(data),
-		ContentHash:     hash,
-		Ctime:           ctime,
-		Mtime:           a.Local.Mtime,
-		BaseHash:        base.BaseHash,
-		BaseHashMissing: !base.HasBase,
-		BaseRevision:    base.BaseRevision,
-		Baseline:        base,
+		Vault:              m.VaultName,
+		Path:               a.Path,
+		PathHash:           util.EncodeHash32(a.Path),
+		Content:            util.EncodeSettingContentBytes(data),
+		ContentHash:        hash,
+		Ctime:              ctime,
+		Mtime:              mtime,
+		BaseHash:           base.BaseHash,
+		BaseHashMissing:    !base.HasBase,
+		BaseRevision:       base.BaseRevision,
+		IsConflictResolved: base.IsConflictResolved,
+		Baseline:           base,
 	}
 	_, setting, err := s.settingSvc.ModifyOrCreate(ctx, m.UID, req, false)
 	if err != nil {
@@ -684,22 +918,42 @@ func (s *nativeDirService) uploadSetting(ctx context.Context, m *domain.NativeDi
 	return s.markUploaded(ctx, m, a, setting.ContentHash, setting.Revision, setting.ID, setting.PathHash, setting.Mtime)
 }
 
-func (s *nativeDirService) uploadFolder(ctx context.Context, m *domain.NativeDirMapping, rt *nativeDirRuntime, a *nativeDirPlanAction) error {
-	current, getErr := s.folderSvc.Get(ctx, m.UID, &dto.FolderGetRequest{Vault: m.VaultName, Path: a.Path})
-	if getErr == nil && current != nil {
-		if current.Action == string(domain.FolderActionDelete) {
-			return s.recordConflict(ctx, m, a.Path, a.Kind, dto.SyncConflictReasonRemoteDeleted, a.Item, nil, a.Local)
+func (s *nativeDirService) uploadFolder(ctx context.Context, m *domain.NativeDirMapping, rt *nativeDirRuntime, a *nativeDirPlanAction, conflictResolved bool) error {
+	se, err := s.fetchServerEntry(ctx, m, a.Path, domain.NativeDirKindFolder)
+	if err != nil {
+		return err
+	}
+	if se != nil && !se.Tombstone {
+		return s.markUploaded(ctx, m, a, "", se.Revision, se.ID, se.PathHash, se.Mtime)
+	}
+	if se != nil && se.Tombstone && !conflictResolved {
+		return s.recordConflict(ctx, m, a.Path, a.Kind, dto.SyncConflictReasonRemoteDeleted, a.Item, se, a.Local)
+	}
+	if se == nil && !conflictResolved && a.Item != nil && a.Item.ServerRevision != "" {
+		return s.recordConflict(ctx, m, a.Path, a.Kind, dto.SyncConflictReasonServerMissing, a.Item, nil, a.Local)
+	}
+	var rev string
+	if se != nil {
+		rev = se.Revision
+	}
+	var base *dto.BaselineCommit
+	if conflictResolved || rev != "" {
+		base = &dto.BaselineCommit{
+			BaseRevision:       rev,
+			IsConflictResolved: conflictResolved,
 		}
-		return s.markUploaded(ctx, m, a, "", current.Revision, current.ID, current.PathHash, current.Mtime)
 	}
 	req := &dto.FolderCreateRequest{
-		Vault:    m.VaultName,
-		Path:     a.Path,
-		PathHash: util.EncodeHash32(a.Path),
+		Vault:              m.VaultName,
+		Path:               a.Path,
+		PathHash:           util.EncodeHash32(a.Path),
+		BaseRevision:       rev,
+		IsConflictResolved: conflictResolved,
+		Baseline:           base,
 	}
 	folder, err := s.folderSvc.UpdateOrCreate(ctx, m.UID, req)
 	if err != nil {
-		return err
+		return s.conflictOrError(ctx, m, a, err)
 	}
 	s.suppressPaths(rt, a.Path)
 	s.broadcast(m.UID, code.Success.WithData(dto.FolderSyncModifyMessage{
@@ -766,7 +1020,7 @@ func (s *nativeDirService) deleteLocalFile(ctx context.Context, m *domain.Native
 	}
 	// Re-read: never delete a file that changed after the plan was computed.
 	// 重新读取：绝不删除计划生成后又发生变化的文件。
-	if currentHash, err := util.EncodeHash32File(abs); err != nil || (a.Local != nil && currentHash != a.Local.Hash) {
+	if currentHash, err := nativeDirHashFile(abs, a.Kind); err != nil || (a.Local != nil && currentHash != a.Local.Hash) {
 		return s.recordConflict(ctx, m, a.Path, a.Kind, dto.SyncConflictReasonBothModified, a.Item, a.Server, a.Local)
 	}
 	if err := nativeDirMoveToTrash(m, abs, a.Path, a.Item); err != nil {
@@ -833,7 +1087,16 @@ func (s *nativeDirService) deleteServerResource(ctx context.Context, m *domain.N
 			return s.conflictOrError(ctx, m, a, err)
 		}
 		if file != nil && !file.Unchanged {
-			s.broadcast(m.UID, code.Success.WithData(file).WithVault(m.VaultName), "FileSyncDelete")
+			s.broadcast(m.UID, code.Success.WithData(dto.FileSyncDeleteMessage{
+				Path:             file.Path,
+				PathHash:         file.PathHash,
+				Ctime:            file.Ctime,
+				Mtime:            file.Mtime,
+				Size:             file.Size,
+				UpdatedTimestamp: file.UpdatedTimestamp,
+				Revision:         file.Revision,
+				ContentHash:      file.ContentHash,
+			}).WithVault(m.VaultName), "FileSyncDelete")
 		}
 	case domain.NativeDirKindSetting:
 		setting, err := s.settingSvc.Delete(ctx, m.UID, &dto.SettingDeleteRequest{
@@ -943,6 +1206,11 @@ func (s *nativeDirService) renameResource(ctx context.Context, m *domain.NativeD
 	}
 	newHash := util.EncodeHash32(a.Path)
 
+	var serverRev string
+	var resourceID int64
+	var serverMtime int64
+	var serverPathHash string
+
 	switch a.Kind {
 	case domain.NativeDirKindNote:
 		oldNote, newNote, err := s.noteSvc.Rename(ctx, m.UID, &dto.NoteRenameRequest{
@@ -953,6 +1221,10 @@ func (s *nativeDirService) renameResource(ctx context.Context, m *domain.NativeD
 			return s.recordConflict(ctx, m, a.Path, a.Kind, dto.SyncConflictReasonBothModified, a.Item, a.Server, a.Local)
 		}
 		if newNote != nil {
+			serverRev = newNote.Revision
+			resourceID = newNote.ID
+			serverMtime = newNote.Mtime
+			serverPathHash = newNote.PathHash
 			s.suppressPaths(rt, oldPath, a.Path)
 			s.broadcast(m.UID, code.Success.WithData(dto.NoteSyncRenameMessage{
 				Path: newNote.Path, PathHash: newNote.PathHash, ContentHash: newNote.ContentHash,
@@ -970,6 +1242,10 @@ func (s *nativeDirService) renameResource(ctx context.Context, m *domain.NativeD
 			return s.recordConflict(ctx, m, a.Path, a.Kind, dto.SyncConflictReasonBothModified, a.Item, a.Server, a.Local)
 		}
 		if newFile != nil {
+			serverRev = newFile.Revision
+			resourceID = newFile.ID
+			serverMtime = newFile.Mtime
+			serverPathHash = newFile.PathHash
 			s.suppressPaths(rt, oldPath, a.Path)
 			s.broadcast(m.UID, code.Success.WithData(dto.FileSyncRenameMessage{
 				Path: newFile.Path, PathHash: newFile.PathHash, ContentHash: newFile.ContentHash,
@@ -989,11 +1265,14 @@ func (s *nativeDirService) renameResource(ctx context.Context, m *domain.NativeD
 	item.MappingID = m.ID
 	item.Path = a.Path
 	item.Kind = a.Kind
-	item.PathHash = newHash
+	item.PathHash = firstNonEmpty(serverPathHash, newHash)
 	item.LocalHash = a.Local.Hash
 	item.LocalMtime = a.Local.Mtime
 	item.LocalSize = a.Local.Size
 	item.ServerHash = a.Local.Hash
+	item.ServerRevision = serverRev
+	item.ResourceID = resourceID
+	item.ServerMtime = serverMtime
 	item.BaseHash = a.Local.Hash
 	item.State = domain.NativeDirItemStateSynced
 	item.UpdatedAt = time.Now()
@@ -1008,12 +1287,15 @@ func (s *nativeDirService) renameResource(ctx context.Context, m *domain.NativeD
 // applyConflictResolution 执行管理员的明确选择；总是重新读取双方，基于过期冲突的
 // 选择不会静默覆盖更新的内容。
 func (s *nativeDirService) applyConflictResolution(ctx context.Context, m *domain.NativeDirMapping, c *domain.NativeDirConflict, action string) (*domain.NativeDirConflict, error) {
+	if c.State == domain.NativeDirConflictStateResolved {
+		return nil, code.ErrorNativeDirConflictNotFound.WithDetails("conflict is already resolved")
+	}
 	item, _ := s.repo.GetItem(ctx, m.ID, c.Path)
 	if item == nil {
 		item = &domain.NativeDirItem{MappingID: m.ID, Path: c.Path, Kind: c.Kind}
 	}
 	abs, err := s.targetPath(m, c.Path)
-	if err != nil && action != domain.NativeDirConflictActionKeepServer {
+	if err != nil {
 		return nil, err
 	}
 	rt := s.getRuntime(m.ID)
@@ -1022,8 +1304,7 @@ func (s *nativeDirService) applyConflictResolution(ctx context.Context, m *domai
 		defer rt.reconcileMu.Unlock()
 	}
 
-	switch action {
-	case domain.NativeDirConflictActionSkip:
+	if action == domain.NativeDirConflictActionSkip {
 		c.State = domain.NativeDirConflictStateSkipped
 		c.Resolution = action
 		c.UpdatedAt = time.Now()
@@ -1033,32 +1314,138 @@ func (s *nativeDirService) applyConflictResolution(ctx context.Context, m *domai
 		item.State = domain.NativeDirItemStateConflict
 		_ = s.repo.UpsertItem(ctx, item)
 		return c, nil
+	}
+
+	se, err := s.fetchServerEntry(ctx, m, c.Path, c.Kind)
+	if err != nil {
+		return nil, err
+	}
+	if conflictServerDrifted(c, se) {
+		if se != nil {
+			c.ServerHash = se.Hash
+			c.ServerRevision = se.Revision
+		} else {
+			c.ServerHash = ""
+			c.ServerRevision = ""
+		}
+		c.UpdatedAt = time.Now()
+		_ = s.repo.UpdateConflict(ctx, c)
+		return nil, code.ErrorSyncConflict.WithDetails("server state changed since conflict was recorded; refresh conflicts and retry")
+	}
+
+	if c.Kind != domain.NativeDirKindFolder && c.LocalHash != "" {
+		if info, statErr := os.Lstat(abs); statErr == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular() {
+			if curHash, hashErr := nativeDirHashFile(abs, c.Kind); hashErr == nil && curHash != c.LocalHash {
+				c.LocalHash = curHash
+				c.UpdatedAt = time.Now()
+				_ = s.repo.UpdateConflict(ctx, c)
+				return nil, code.ErrorSyncConflict.WithDetails("local file changed since conflict was recorded; refresh conflicts and retry")
+			}
+		}
+	}
+
+	switch action {
 	case domain.NativeDirConflictActionKeepServer:
-		a := &nativeDirPlanAction{Action: nativeDirPlanMaterialize, Path: c.Path, Kind: c.Kind, Item: item}
-		if err := s.materializeResource(ctx, m, rt, a); err != nil {
-			return nil, err
+		if se == nil || se.Tombstone {
+			if info, statErr := os.Lstat(abs); statErr == nil {
+				if info.Mode()&os.ModeSymlink != 0 {
+					return nil, code.ErrorNativeDirPathNotAllowed.WithDetails("refusing symlink")
+				}
+				if info.IsDir() {
+					if remErr := os.Remove(abs); remErr != nil {
+						return nil, remErr
+					}
+				} else if info.Mode().IsRegular() {
+					if trashErr := nativeDirMoveToTrash(m, abs, c.Path, item); trashErr != nil {
+						return nil, trashErr
+					}
+					s.suppressPaths(rt, c.Path)
+				}
+			}
+			_ = s.repo.DeleteItem(ctx, m.ID, c.Path)
+			item = nil
+		} else if c.Kind == domain.NativeDirKindFolder {
+			if info, statErr := os.Lstat(abs); statErr == nil && !info.IsDir() {
+				if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+					return nil, code.ErrorNativeDirPathNotAllowed.WithDetails("refusing non-regular local path")
+				}
+				if trashErr := nativeDirMoveToTrash(m, abs, c.Path, item); trashErr != nil {
+					return nil, trashErr
+				}
+			}
+			a := &nativeDirPlanAction{Action: nativeDirPlanMkdir, Path: c.Path, Kind: c.Kind, Item: item, Server: se}
+			if err := s.materializeFolder(ctx, m, rt, a); err != nil {
+				return nil, err
+			}
+		} else {
+			if info, statErr := os.Lstat(abs); statErr == nil && info.IsDir() {
+				if remErr := os.Remove(abs); remErr != nil {
+					return nil, remErr
+				}
+			}
+			a := &nativeDirPlanAction{Action: nativeDirPlanMaterialize, Path: c.Path, Kind: c.Kind, Item: item, Server: se}
+			if err := s.materializeResource(ctx, m, rt, a); err != nil {
+				return nil, err
+			}
+			item = a.Item
 		}
 	case domain.NativeDirConflictActionKeepLocal:
 		info, statErr := os.Lstat(abs)
 		if statErr != nil {
 			return nil, code.ErrorNativeDirConflictNotFound.WithDetails("local file is missing")
 		}
-		le := &nativeDirLocalEntry{Path: c.Path, Abs: abs, Size: info.Size(), Mtime: info.ModTime().UnixMilli()}
-		if hash, err := util.EncodeHash32File(abs); err == nil {
-			le.Hash = hash
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil, code.ErrorNativeDirPathNotAllowed.WithDetails("refusing symlink")
 		}
-		a := &nativeDirPlanAction{Action: nativeDirPlanUpload, Path: c.Path, Kind: c.Kind, Local: le}
-		if item.BaseHash != "" {
-			a.Item = item
+		if (c.Kind == domain.NativeDirKindFolder && !info.IsDir()) || (c.Kind != domain.NativeDirKindFolder && info.IsDir()) {
+			return nil, code.ErrorNativeDirActionInvalid.WithDetails("cannot keep_local when local entry type differs from server resource kind")
 		}
-		if err := s.uploadResource(ctx, m, rt, a); err != nil {
-			return nil, err
+		if c.Kind == domain.NativeDirKindFolder {
+			a := &nativeDirPlanAction{
+				Action: nativeDirPlanUpload,
+				Path:   c.Path,
+				Kind:   c.Kind,
+				Item:   item,
+				Local:  &nativeDirLocalEntry{Path: c.Path, Abs: abs, IsDir: true, Mtime: info.ModTime().UnixMilli()},
+			}
+			if err := s.uploadFolder(ctx, m, rt, a, true); err != nil {
+				return nil, err
+			}
+		} else {
+			hash, err := nativeDirHashFile(abs, c.Kind)
+			if err != nil {
+				return nil, err
+			}
+			le := &nativeDirLocalEntry{Path: c.Path, Abs: abs, Hash: hash, Size: info.Size(), Mtime: info.ModTime().UnixMilli()}
+			a := &nativeDirPlanAction{Action: nativeDirPlanUpload, Path: c.Path, Kind: c.Kind, Item: item, Local: le}
+			if err := s.uploadResourceWithOptions(ctx, m, rt, a, true); err != nil {
+				return nil, err
+			}
+		}
+		if reloaded, err := s.repo.GetItem(ctx, m.ID, c.Path); err == nil && reloaded != nil {
+			item = reloaded
 		}
 	case domain.NativeDirConflictActionKeepBoth:
-		localName := fmt.Sprintf("%s.fns-local-%s%s", strings.TrimSuffix(c.Path, filepath.Ext(c.Path)), time.Now().UTC().Format("20060102T150405"), filepath.Ext(c.Path))
+		info, statErr := os.Lstat(abs)
+		if statErr != nil {
+			return nil, code.ErrorNativeDirConflictNotFound.WithDetails("local file is missing")
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil, code.ErrorNativeDirPathNotAllowed.WithDetails("refusing symlink")
+		}
+		ext := filepath.Ext(c.Path)
+		stem := strings.TrimSuffix(c.Path, ext)
+		localName := fmt.Sprintf("%s.fns-local-%s%s", stem, time.Now().UTC().Format("20060102T150405"), ext)
 		bothPath, err := s.targetPath(m, localName)
 		if err != nil {
 			return nil, err
+		}
+		if _, existsErr := os.Lstat(bothPath); existsErr == nil {
+			localName = fmt.Sprintf("%s.fns-local-%s-%d%s", stem, time.Now().UTC().Format("20060102T150405"), time.Now().UTC().Nanosecond(), ext)
+			bothPath, err = s.targetPath(m, localName)
+			if err != nil {
+				return nil, err
+			}
 		}
 		if err := s.ensureTargetParent(m, bothPath); err != nil {
 			return nil, err
@@ -1067,12 +1454,24 @@ func (s *nativeDirService) applyConflictResolution(ctx context.Context, m *domai
 			return nil, err
 		}
 		c.LocalPath = localName
-		a := &nativeDirPlanAction{Action: nativeDirPlanMaterialize, Path: c.Path, Kind: c.Kind, Item: item}
-		if err := s.materializeResource(ctx, m, rt, a); err != nil {
-			return nil, err
-		}
 		if rt != nil {
-			s.suppressPaths(rt, localName)
+			s.suppressPaths(rt, localName, c.Path)
+		}
+		if se != nil && !se.Tombstone {
+			a := &nativeDirPlanAction{Action: nativeDirPlanMaterialize, Path: c.Path, Kind: c.Kind, Item: item, Server: se}
+			if c.Kind == domain.NativeDirKindFolder {
+				if err := s.materializeFolder(ctx, m, rt, a); err != nil {
+					return nil, err
+				}
+			} else {
+				if err := s.materializeResource(ctx, m, rt, a); err != nil {
+					return nil, err
+				}
+			}
+			item = a.Item
+		} else {
+			_ = s.repo.DeleteItem(ctx, m.ID, c.Path)
+			item = nil
 		}
 	}
 
@@ -1084,11 +1483,21 @@ func (s *nativeDirService) applyConflictResolution(ctx context.Context, m *domai
 	if err := s.repo.UpdateConflict(ctx, c); err != nil {
 		return nil, err
 	}
-	if item.State == domain.NativeDirItemStateConflict {
+	if item != nil && item.State == domain.NativeDirItemStateConflict {
 		item.State = domain.NativeDirItemStateSynced
 		_ = s.repo.UpsertItem(ctx, item)
 	}
 	return c, nil
+}
+
+func conflictServerDrifted(c *domain.NativeDirConflict, se *nativeDirServerEntry) bool {
+	if c == nil {
+		return false
+	}
+	if c.ServerRevision != "" {
+		return se == nil || se.Revision != c.ServerRevision
+	}
+	return se != nil && !se.Tombstone
 }
 
 // ---------------- helpers ----------------

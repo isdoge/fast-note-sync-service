@@ -579,10 +579,14 @@ func (r *nativeDirRepository) CountPendingConflicts(ctx context.Context, mapping
 func (r *nativeDirRepository) UpdateConflict(ctx context.Context, c *domain.NativeDirConflict) error {
 	return r.write(ctx, func(db *gorm.DB) error {
 		return db.Model(&model.NativeDirConflict{}).Where("id = ?", c.ID).Updates(map[string]any{
-			"state":      c.State,
-			"resolution": c.Resolution,
-			"local_path": c.LocalPath,
-			"updated_at": time.Now(),
+			"state":           c.State,
+			"resolution":      c.Resolution,
+			"local_path":      c.LocalPath,
+			"local_hash":      c.LocalHash,
+			"server_hash":     c.ServerHash,
+			"server_revision": c.ServerRevision,
+			"base_hash":       c.BaseHash,
+			"updated_at":      time.Now(),
 		}).Error
 	})
 }

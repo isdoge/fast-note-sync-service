@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path"
@@ -48,6 +50,7 @@ type nativeDirServerEntry struct {
 	ID        int64
 	Hash      string
 	Revision  string
+	Ctime     int64
 	Mtime     int64
 	Tombstone bool
 }
@@ -123,7 +126,9 @@ func (s *nativeDirService) collectServerInventory(ctx context.Context, m *domain
 				s.logger.Warn("native directory: skip invalid note path", zap.String("path", n.Path))
 				continue
 			}
-			if nativeDirServerPathExcluded(p, domain.NativeDirKindNote) {
+			if nativeDirServerPathExcluded(p, domain.NativeDirKindNote) ||
+				nativeDirInternalExcluded(p, m.IncludeSettings) ||
+				nativeDirExcluded(m.ExcludePatterns, p) {
 				continue
 			}
 			put(&nativeDirServerEntry{
@@ -133,6 +138,7 @@ func (s *nativeDirService) collectServerInventory(ctx context.Context, m *domain
 				ID:        n.ID,
 				Hash:      n.ContentHash,
 				Revision:  n.Revision,
+				Ctime:     n.Ctime,
 				Mtime:     n.Mtime,
 				Tombstone: n.Action == string(domain.NoteActionDelete),
 			})
@@ -148,7 +154,9 @@ func (s *nativeDirService) collectServerInventory(ctx context.Context, m *domain
 			if !ok {
 				continue
 			}
-			if nativeDirServerPathExcluded(p, domain.NativeDirKindFile) {
+			if nativeDirServerPathExcluded(p, domain.NativeDirKindFile) ||
+				nativeDirInternalExcluded(p, m.IncludeSettings) ||
+				nativeDirExcluded(m.ExcludePatterns, p) {
 				continue
 			}
 			put(&nativeDirServerEntry{
@@ -158,6 +166,7 @@ func (s *nativeDirService) collectServerInventory(ctx context.Context, m *domain
 				ID:        f.ID,
 				Hash:      f.ContentHash,
 				Revision:  f.Revision,
+				Ctime:     f.Ctime,
 				Mtime:     f.Mtime,
 				Tombstone: f.Action == string(domain.FileActionDelete),
 			})
@@ -173,7 +182,9 @@ func (s *nativeDirService) collectServerInventory(ctx context.Context, m *domain
 			if !ok {
 				continue
 			}
-			if nativeDirServerPathExcluded(p, domain.NativeDirKindSetting) {
+			if nativeDirServerPathExcluded(p, domain.NativeDirKindSetting) ||
+				nativeDirInternalExcluded(p, m.IncludeSettings) ||
+				nativeDirExcluded(m.ExcludePatterns, p) {
 				continue
 			}
 			put(&nativeDirServerEntry{
@@ -183,6 +194,7 @@ func (s *nativeDirService) collectServerInventory(ctx context.Context, m *domain
 				ID:        st.ID,
 				Hash:      st.ContentHash,
 				Revision:  st.Revision,
+				Ctime:     st.Ctime,
 				Mtime:     st.Mtime,
 				Tombstone: st.Action == string(domain.SettingActionDelete),
 			})
@@ -198,15 +210,20 @@ func (s *nativeDirService) collectServerInventory(ctx context.Context, m *domain
 			if p == "" {
 				continue
 			}
-			if _, ok := cleanServerPath(p); !ok {
+			cleaned, ok := cleanServerPath(p)
+			if !ok {
+				continue
+			}
+			if nativeDirInternalExcluded(cleaned, m.IncludeSettings) || nativeDirExcluded(m.ExcludePatterns, cleaned) {
 				continue
 			}
 			put(&nativeDirServerEntry{
 				Kind:      domain.NativeDirKindFolder,
-				Path:      p,
+				Path:      cleaned,
 				PathHash:  f.PathHash,
 				ID:        f.ID,
 				Revision:  f.Revision,
+				Ctime:     f.Ctime,
 				Mtime:     f.Mtime,
 				Tombstone: f.Action == string(domain.FolderActionDelete),
 			})
@@ -215,12 +232,48 @@ func (s *nativeDirService) collectServerInventory(ctx context.Context, m *domain
 	return out, nil
 }
 
+// nativeDirHashBytes hashes raw bytes according to the FNS contract for kind:
+// notes use UTF-16 rolling hash (EncodeHash32), attachments and disk settings
+// use raw-byte rolling hash (EncodeHash32Bytes).
+// nativeDirHashBytes 按 FNS 约定计算哈希：笔记使用 UTF-16 滚动哈希（EncodeHash32），
+// 附件与落盘配置使用原始字节哈希（EncodeHash32Bytes）。
+func nativeDirHashBytes(data []byte, kind string) string {
+	if kind == domain.NativeDirKindNote {
+		return util.EncodeHash32(string(data))
+	}
+	return util.EncodeHash32Bytes(data)
+}
+
+// nativeDirHashFile hashes the file at abs according to kind. Notes are hashed
+// as UTF-16 text; attachments and settings use sampled raw-byte hashing so
+// large attachments do not get loaded whole into memory.
+// nativeDirHashFile 按资源类型计算本地文件哈希：笔记按 UTF-16 文本哈希，附件与
+// 配置使用分段原始字节哈希，避免大附件整文件读入内存。
+func nativeDirHashFile(abs, kind string) (string, error) {
+	if kind == domain.NativeDirKindNote {
+		data, err := os.ReadFile(abs)
+		if err != nil {
+			return "", err
+		}
+		return util.EncodeHash32(string(data)), nil
+	}
+	return util.EncodeHash32File(abs)
+}
+
 // collectLocalInventory walks the mapping target and hashes every regular file.
-// Symlinks are reported and never followed; the internal bookkeeping directory,
-// .git and configured excludes are skipped.
+// Symlinks are reported and never followed; internal bookkeeping, .git, .trash,
+// legacy CLI state and configured excludes are skipped.
 // collectLocalInventory 遍历映射目标并为每个普通文件计算哈希。符号链接只记录
-// 告警、绝不跟随；内部簿记目录、.git 与配置的排除模式跳过。
+// 告警、绝不跟随；内部簿记目录、.git、.trash、旧 CLI 状态与排除模式跳过。
 func (s *nativeDirService) collectLocalInventory(m *domain.NativeDirMapping) (map[string]*nativeDirLocalEntry, int, error) {
+	rootInfo, statErr := os.Lstat(m.Path)
+	if statErr != nil {
+		return nil, 0, statErr
+	}
+	if rootInfo.Mode()&os.ModeSymlink != 0 || !rootInfo.IsDir() {
+		return nil, 0, fmt.Errorf("mapping target %q is a symlink or not a directory", m.Path)
+	}
+
 	out := make(map[string]*nativeDirLocalEntry)
 	totalFiles := 0
 
@@ -240,22 +293,7 @@ func (s *nativeDirService) collectLocalInventory(m *domain.NativeDirMapping) (ma
 			return nil
 		}
 		rel = filepath.ToSlash(rel)
-		if rel == nativeDirInternalDir || strings.HasPrefix(rel, nativeDirInternalDir+"/") {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if rel == ".git" || strings.HasPrefix(rel, ".git/") {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if rel == ".obsidian" && !m.IncludeSettings {
-			return filepath.SkipDir
-		}
-		if nativeDirExcluded(m.ExcludePatterns, rel) {
+		if nativeDirInternalExcluded(rel, m.IncludeSettings) || nativeDirExcluded(m.ExcludePatterns, rel) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
@@ -281,15 +319,11 @@ func (s *nativeDirService) collectLocalInventory(m *domain.NativeDirMapping) (ma
 		if !info.Mode().IsRegular() {
 			return nil
 		}
-		if util.IsSystemJunkPath(rel) {
-			return nil
-		}
 		kind, ok := nativeDirClassifyLocal(rel, m)
 		if !ok {
 			return nil
 		}
-		_ = kind // classification is recomputed by the planner from both sides
-		hash, err := util.EncodeHash32File(abs)
+		hash, err := nativeDirHashFile(abs, kind)
 		if err != nil {
 			s.logger.Warn("native directory: hash local file failed", zap.String("path", rel), zap.Error(err))
 			return nil
@@ -366,25 +400,102 @@ func nativeDirKindEnabled(m *domain.NativeDirMapping, kind string) bool {
 	return false
 }
 
+// nativeDirInternalExcluded reports paths owned by the mirror itself, git,
+// legacy CLI state, temp files, trash, system junk or volatile Obsidian files.
+// nativeDirInternalExcluded 判断应无条件或按默认规则排除的内部/系统路径。
+func nativeDirInternalExcluded(rel string, includeSettings bool) bool {
+	rel = strings.Trim(filepath.ToSlash(rel), "/")
+	if rel == "" {
+		return false
+	}
+	if util.IsSystemJunkPath(rel) {
+		return true
+	}
+	lower := strings.ToLower(rel)
+	for _, seg := range strings.Split(lower, "/") {
+		if seg == nativeDirInternalDir || seg == ".git" || seg == ".trash" ||
+			seg == ".fns_state.json" || seg == ".fns-native-mirror.json" ||
+			strings.Contains(seg, ".fns-tmp-") {
+			return true
+		}
+	}
+	if lower == ".obsidian" || strings.HasPrefix(lower, ".obsidian/") {
+		if !includeSettings {
+			return true
+		}
+		if strings.HasPrefix(lower, ".obsidian/") {
+			rest := strings.TrimPrefix(lower, ".obsidian/")
+			if !strings.Contains(rest, "/") {
+				if ok, err := path.Match("workspace*.json", rest); err == nil && ok {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func nativeDirExcluded(patterns []string, rel string) bool {
-	rel = filepath.ToSlash(rel)
+	rel = strings.Trim(filepath.ToSlash(rel), "/")
+	if rel == "" {
+		return false
+	}
+	relSegs := strings.Split(rel, "/")
 	for _, pattern := range patterns {
 		pattern = strings.TrimSpace(filepath.ToSlash(pattern))
+		pattern = strings.Trim(pattern, "/")
 		if pattern == "" {
 			continue
 		}
-		pattern = strings.TrimSuffix(pattern, "/")
 		if pattern == rel || strings.HasPrefix(rel, pattern+"/") {
 			return true
+		}
+		if strings.Contains(pattern, "**") {
+			if matchGlobSegments(strings.Split(pattern, "/"), relSegs) {
+				return true
+			}
+			continue
 		}
 		if ok, err := path.Match(pattern, rel); err == nil && ok {
 			return true
 		}
-		if ok, err := path.Match(pattern, path.Base(rel)); err == nil && ok {
-			return true
+		if !strings.Contains(pattern, "/") {
+			for _, seg := range relSegs {
+				if ok, err := path.Match(pattern, seg); err == nil && ok {
+					return true
+				}
+			}
 		}
 	}
 	return false
+}
+
+func matchGlobSegments(pat, rel []string) bool {
+	if len(pat) == 0 {
+		return len(rel) == 0
+	}
+	if pat[0] == "**" {
+		for len(pat) > 1 && pat[1] == "**" {
+			pat = pat[1:]
+		}
+		if len(pat) == 1 {
+			return true
+		}
+		for i := 0; i <= len(rel); i++ {
+			if matchGlobSegments(pat[1:], rel[i:]) {
+				return true
+			}
+		}
+		return false
+	}
+	if len(rel) == 0 {
+		return false
+	}
+	ok, err := path.Match(pat[0], rel[0])
+	if err != nil || !ok {
+		return false
+	}
+	return matchGlobSegments(pat[1:], rel[1:])
 }
 
 // ---------------- planning ----------------
@@ -429,6 +540,9 @@ func (s *nativeDirService) buildPlan(ctx context.Context, m *domain.NativeDirMap
 	sort.Strings(ordered)
 
 	for _, p := range ordered {
+		if nativeDirInternalExcluded(p, m.IncludeSettings) || nativeDirExcluded(m.ExcludePatterns, p) {
+			continue
+		}
 		se := server[p]
 		le := local[p]
 		item := items[p]
@@ -466,7 +580,36 @@ func (s *nativeDirService) buildPlan(ctx context.Context, m *domain.NativeDirMap
 			}
 		}
 	}
+
+	// Retain parent folders on the server whenever any active child action remains beneath them.
+	// 只要某目录下仍有存活的子项动作，就保留服务端父目录而不回传删除。
+	activePrefixes := make(map[string]bool)
+	for _, act := range plan.Actions {
+		keepsChild := false
+		switch act.Action {
+		case nativeDirPlanSync, nativeDirPlanMaterialize, nativeDirPlanMkdir, nativeDirPlanUpload, nativeDirPlanConflict, nativeDirPlanRename:
+			keepsChild = true
+		case nativeDirPlanIgnore:
+			keepsChild = act.Local != nil || (act.Server != nil && !act.Server.Tombstone)
+		}
+		if !keepsChild {
+			continue
+		}
+		for dir := path.Dir(act.Path); dir != "." && dir != ""; dir = path.Dir(dir) {
+			activePrefixes[dir] = true
+		}
+	}
+	for _, act := range plan.Actions {
+		if act.Kind == domain.NativeDirKindFolder && act.Action == nativeDirPlanDeleteServer && activePrefixes[act.Path] {
+			act.Action = nativeDirPlanMkdir
+			act.Reason = "has_active_children"
+		}
+	}
+
 	for _, action := range plan.Actions {
+		if action.Kind == domain.NativeDirKindFolder {
+			continue
+		}
 		if action.Action == nativeDirPlanDeleteLocal || action.Action == nativeDirPlanDeleteServer {
 			plan.Deletions++
 		}
@@ -487,6 +630,11 @@ func nativeDirKindOfLocal(le *nativeDirLocalEntry, m *domain.NativeDirMapping) s
 
 func (s *nativeDirService) planBothPresent(m *domain.NativeDirMapping, p, kind string, se *nativeDirServerEntry, le *nativeDirLocalEntry, item *domain.NativeDirItem) *nativeDirPlanAction {
 	base := &nativeDirPlanAction{Path: p, Kind: kind, Server: se, Local: le, Item: item}
+	if (kind == domain.NativeDirKindFolder && !le.IsDir) || (kind != domain.NativeDirKindFolder && le.IsDir) {
+		base.Action = nativeDirPlanConflict
+		base.Reason = "type_mismatch"
+		return base
+	}
 	if kind == domain.NativeDirKindFolder {
 		base.Action = nativeDirPlanSync
 		return base
@@ -531,6 +679,11 @@ func (s *nativeDirService) planBothPresent(m *domain.NativeDirMapping, p, kind s
 func (s *nativeDirService) planServerOnly(m *domain.NativeDirMapping, p, kind string, se *nativeDirServerEntry, item *domain.NativeDirItem) *nativeDirPlanAction {
 	base := &nativeDirPlanAction{Path: p, Kind: kind, Server: se, Item: item}
 	if kind == domain.NativeDirKindFolder {
+		if item != nil && item.State == domain.NativeDirItemStateSynced && m.Mode == domain.NativeDirModeBidirectional {
+			base.Action = nativeDirPlanDeleteServer
+			base.Reason = "local_deleted"
+			return base
+		}
 		base.Action = nativeDirPlanMkdir
 		return base
 	}
@@ -560,10 +713,25 @@ func (s *nativeDirService) planServerOnly(m *domain.NativeDirMapping, p, kind st
 
 func (s *nativeDirService) planLocalOnly(m *domain.NativeDirMapping, p, kind string, se *nativeDirServerEntry, le *nativeDirLocalEntry, item *domain.NativeDirItem) *nativeDirPlanAction {
 	base := &nativeDirPlanAction{Path: p, Kind: kind, Server: se, Local: le, Item: item}
+	serverDeleted := se != nil && se.Tombstone
 	if kind == domain.NativeDirKindFolder {
-		if item == nil && m.Mode == domain.NativeDirModeBidirectional {
-			base.Action = nativeDirPlanUpload
-			base.Reason = "local_folder"
+		if serverDeleted {
+			if le.IsDir && nativeDirDirEmpty(le.Abs) {
+				base.Action = nativeDirPlanRmdir
+				base.Reason = "server_deleted"
+				return base
+			}
+			base.Action = nativeDirPlanIgnore
+			return base
+		}
+		if item == nil || item.State == domain.NativeDirItemStateLocalOnly {
+			if m.Mode == domain.NativeDirModeBidirectional {
+				base.Action = nativeDirPlanUpload
+				base.Reason = "local_folder"
+				return base
+			}
+			base.Action = nativeDirPlanIgnore
+			base.Reason = "readonly: local only"
 			return base
 		}
 		if le.IsDir && nativeDirDirEmpty(le.Abs) {
@@ -573,7 +741,6 @@ func (s *nativeDirService) planLocalOnly(m *domain.NativeDirMapping, p, kind str
 		base.Action = nativeDirPlanIgnore
 		return base
 	}
-	serverDeleted := se != nil && se.Tombstone
 	if item != nil {
 		if serverDeleted {
 			if item.BaseHash != "" && le.Hash == item.BaseHash {
@@ -621,6 +788,17 @@ func nativeDirDirEmpty(abs string) bool {
 
 // ---------------- preview ----------------
 
+// collectLocalForScanOrAdopt gathers local entries, treating a not-yet-created
+// target directory as empty before the mapping is adopted.
+// collectLocalForScanOrAdopt 采集本地清单；未接管前目标目录尚不存在时按空目录处理。
+func (s *nativeDirService) collectLocalForScanOrAdopt(m *domain.NativeDirMapping) (map[string]*nativeDirLocalEntry, int, error) {
+	local, total, err := s.collectLocalInventory(m)
+	if err != nil && !m.Initialized && errors.Is(err, fs.ErrNotExist) {
+		return make(map[string]*nativeDirLocalEntry), 0, nil
+	}
+	return local, total, err
+}
+
 // previewScan computes the diff without touching disk or the database.
 // previewScan 计算差异，不写磁盘、不改数据库。
 func (s *nativeDirService) previewScan(ctx context.Context, m *domain.NativeDirMapping) (*dto.NativeDirectoryScanPreview, error) {
@@ -628,7 +806,7 @@ func (s *nativeDirService) previewScan(ctx context.Context, m *domain.NativeDirM
 	if err != nil {
 		return nil, err
 	}
-	local, _, err := s.collectLocalInventory(m)
+	local, _, err := s.collectLocalForScanOrAdopt(m)
 	if err != nil {
 		return nil, err
 	}
@@ -720,7 +898,7 @@ func (s *nativeDirService) adopt(ctx context.Context, m *domain.NativeDirMapping
 	if err != nil {
 		return nil, err
 	}
-	local, total, err := s.collectLocalInventory(m)
+	local, total, err := s.collectLocalForScanOrAdopt(m)
 	if err != nil {
 		return nil, err
 	}
@@ -737,6 +915,9 @@ func (s *nativeDirService) adopt(ctx context.Context, m *domain.NativeDirMapping
 	now := time.Now()
 
 	for _, p := range sortedStringSet(server, local) {
+		if nativeDirInternalExcluded(p, m.IncludeSettings) || nativeDirExcluded(m.ExcludePatterns, p) {
+			continue
+		}
 		se := server[p]
 		le := local[p]
 		kind := ""
@@ -756,40 +937,74 @@ func (s *nativeDirService) adopt(ctx context.Context, m *domain.NativeDirMapping
 		item.Kind = kind
 		item.UpdatedAt = now
 		switch {
-		case live && le != nil && !le.IsDir:
-			item.ServerHash = se.Hash
-			item.ServerRevision = se.Revision
-			item.ResourceID = se.ID
-			item.ServerMtime = se.Mtime
-			item.LocalHash = le.Hash
-			item.LocalMtime = le.Mtime
-			item.LocalSize = le.Size
-			if se.Hash != "" && se.Hash == le.Hash {
-				item.BaseHash = se.Hash
-				item.State = domain.NativeDirItemStateSynced
-				preview.MatchedCount++
-				addPreviewEntry(preview, p, kind, "in_sync", "", le.Hash, se.Hash)
-			} else {
+		case live && le != nil:
+			if (kind == domain.NativeDirKindFolder && !le.IsDir) || (kind != domain.NativeDirKindFolder && le.IsDir) {
+				item.ServerHash = se.Hash
+				item.ServerRevision = se.Revision
+				item.ResourceID = se.ID
+				item.ServerMtime = se.Mtime
+				item.LocalHash = le.Hash
 				item.BaseHash = ""
 				item.State = domain.NativeDirItemStateConflict
 				preview.ConflictCount++
-				addPreviewEntry(preview, p, kind, "conflict", dto.SyncConflictReasonNoBaseline, le.Hash, se.Hash)
+				addPreviewEntry(preview, p, kind, "conflict", "type_mismatch", le.Hash, se.Hash)
 				if !pending[p] {
-					if err := s.recordConflict(ctx, m, p, kind, dto.SyncConflictReasonNoBaseline, item, se, le); err != nil {
+					if err := s.recordConflict(ctx, m, p, kind, "type_mismatch", item, se, le); err != nil {
 						return nil, err
 					}
 				}
+			} else if kind == domain.NativeDirKindFolder {
+				item.ServerHash = ""
+				item.ServerRevision = se.Revision
+				item.ResourceID = se.ID
+				item.ServerMtime = se.Mtime
+				item.LocalHash = ""
+				item.BaseHash = ""
+				item.State = domain.NativeDirItemStateSynced
+				preview.MatchedCount++
+				addPreviewEntry(preview, p, kind, "in_sync", "", "", "")
+			} else {
+				item.ServerHash = se.Hash
+				item.ServerRevision = se.Revision
+				item.ResourceID = se.ID
+				item.ServerMtime = se.Mtime
+				item.LocalHash = le.Hash
+				item.LocalMtime = le.Mtime
+				item.LocalSize = le.Size
+				if se.Hash != "" && se.Hash == le.Hash {
+					item.BaseHash = se.Hash
+					item.State = domain.NativeDirItemStateSynced
+					preview.MatchedCount++
+					addPreviewEntry(preview, p, kind, "in_sync", "", le.Hash, se.Hash)
+				} else {
+					item.BaseHash = ""
+					item.State = domain.NativeDirItemStateConflict
+					preview.ConflictCount++
+					addPreviewEntry(preview, p, kind, "conflict", dto.SyncConflictReasonNoBaseline, le.Hash, se.Hash)
+					if !pending[p] {
+						if err := s.recordConflict(ctx, m, p, kind, dto.SyncConflictReasonNoBaseline, item, se, le); err != nil {
+							return nil, err
+						}
+					}
+				}
 			}
-		case live && (le == nil || le.IsDir):
+		case live && le == nil:
 			item.ServerHash = se.Hash
 			item.ServerRevision = se.Revision
 			item.ResourceID = se.ID
 			item.ServerMtime = se.Mtime
 			item.LocalHash = ""
-			item.BaseHash = se.Hash
-			item.State = domain.NativeDirItemStateServerOnly
-			preview.RemoteOnlyCount++
-			addPreviewEntry(preview, p, kind, "create_local", "", "", se.Hash)
+			if kind == domain.NativeDirKindFolder {
+				item.BaseHash = ""
+				item.State = domain.NativeDirItemStateServerOnly
+				preview.RemoteOnlyCount++
+				addPreviewEntry(preview, p, kind, "create_dir", "", "", "")
+			} else {
+				item.BaseHash = se.Hash
+				item.State = domain.NativeDirItemStateServerOnly
+				preview.RemoteOnlyCount++
+				addPreviewEntry(preview, p, kind, "create_local", "", "", se.Hash)
+			}
 		case !live && le != nil:
 			item.ServerHash = ""
 			item.ServerRevision = ""
@@ -799,9 +1014,32 @@ func (s *nativeDirService) adopt(ctx context.Context, m *domain.NativeDirMapping
 			item.LocalMtime = le.Mtime
 			item.LocalSize = le.Size
 			item.BaseHash = ""
-			item.State = domain.NativeDirItemStateLocalOnly
-			preview.LocalOnlyCount++
-			addPreviewEntry(preview, p, kind, "upload", "local_only", le.Hash, "")
+			if se != nil && se.Tombstone && le.IsDir {
+				_ = s.repo.DeleteItem(ctx, m.ID, p)
+				if nativeDirDirEmpty(le.Abs) {
+					addPreviewEntry(preview, p, kind, "rmdir", "server_deleted", "", "")
+				} else {
+					addPreviewEntry(preview, p, kind, "ignored", "server_deleted", "", "")
+				}
+				continue
+			} else if se != nil && se.Tombstone && !le.IsDir {
+				item.State = domain.NativeDirItemStateConflict
+				preview.ConflictCount++
+				addPreviewEntry(preview, p, kind, "conflict", dto.SyncConflictReasonRemoteDeleted, le.Hash, "")
+				if !pending[p] {
+					if err := s.recordConflict(ctx, m, p, kind, dto.SyncConflictReasonRemoteDeleted, item, se, le); err != nil {
+						return nil, err
+					}
+				}
+			} else {
+				item.State = domain.NativeDirItemStateLocalOnly
+				preview.LocalOnlyCount++
+				if m.Mode == domain.NativeDirModeBidirectional {
+					addPreviewEntry(preview, p, kind, "upload", "local_only", le.Hash, "")
+				} else {
+					addPreviewEntry(preview, p, kind, "ignored", "readonly: local only", le.Hash, "")
+				}
+			}
 		default:
 			_ = s.repo.DeleteItem(ctx, m.ID, p)
 			continue
@@ -828,6 +1066,9 @@ func (s *nativeDirService) adopt(ctx context.Context, m *domain.NativeDirMapping
 	}
 	preview.Truncated = len(preview.Entries) >= nativeDirPreviewEntryLimit
 	_ = total
+	if err := writeNativeDirMarker(m); err != nil {
+		return nil, err
+	}
 	m.Initialized = true
 	m.LastError = ""
 	return preview, nil

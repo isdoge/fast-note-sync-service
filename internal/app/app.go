@@ -191,18 +191,34 @@ func (a *App) ApplyConfigFileReload(next *AppConfig) bool {
 	}
 
 	a.configMu.Lock()
-	defer a.configMu.Unlock()
 	if hot != a.configHotFingerprint {
+		a.configMu.Unlock()
 		return true
 	}
 
 	previousAdminUID := a.config.User.AdminUID
 	a.config.User.AdminUID = next.User.AdminUID
+	previousNativeDirEnabled := a.config.NativeDirectory.EnabledValue()
+	nextNativeDirEnabled := next.NativeDirectory.EnabledValue()
+	nextEnabledCopy := nextNativeDirEnabled
+	a.config.NativeDirectory.Enabled = &nextEnabledCopy
 	a.configHotFingerprint = hot
+	a.configMu.Unlock()
+
 	if previousAdminUID != next.User.AdminUID {
 		a.logger.Info("config reload applied without restart",
 			zap.String("field", "user.admin-uid"),
 			zap.Int("value", next.User.AdminUID))
+	}
+	if previousNativeDirEnabled != nextNativeDirEnabled {
+		a.logger.Info("config reload applied without restart",
+			zap.String("field", "native-directory.enabled"),
+			zap.Bool("value", nextNativeDirEnabled))
+		if a.Services != nil && a.NativeDirectoryService != nil {
+			if err := a.NativeDirectoryService.SyncGlobalRuntime(context.Background()); err != nil {
+				a.logger.Warn("native directory: sync global runtime on reload failed", zap.Error(err))
+			}
+		}
 	}
 	return false
 }

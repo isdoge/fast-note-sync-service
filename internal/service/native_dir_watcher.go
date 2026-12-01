@@ -82,16 +82,7 @@ func (s *nativeDirService) onWatchEvent(m *domain.NativeDirMapping, rt *nativeDi
 	if rel == "." || strings.HasPrefix(rel, "../") {
 		return
 	}
-	if rel == nativeDirInternalDir || strings.HasPrefix(rel, nativeDirInternalDir+"/") {
-		return
-	}
-	if rel == ".git" || strings.HasPrefix(rel, ".git/") {
-		return
-	}
-	if nativeDirExcluded(m.ExcludePatterns, rel) {
-		return
-	}
-	if rel == ".obsidian" && !m.IncludeSettings {
+	if nativeDirInternalExcluded(rel, m.IncludeSettings) || nativeDirExcluded(m.ExcludePatterns, rel) {
 		return
 	}
 	if rt.isSuppressed(rel) {
@@ -101,20 +92,7 @@ func (s *nativeDirService) onWatchEvent(m *domain.NativeDirMapping, rt *nativeDi
 	if delay <= 0 {
 		delay = 2 * time.Second
 	}
-	rt.debounceMu.Lock()
-	if rt.debounceTimer != nil {
-		rt.debounceTimer.Stop()
-	}
-	rt.debounceTimer = time.AfterFunc(delay, func() {
-		select {
-		case <-rt.stopCh:
-			return
-		default:
-		}
-		if rt.isStopped() {
-			return
-		}
+	rt.scheduleDebounce(delay, func() {
 		s.enqueueReconcile(context.Background(), m.ID)
 	})
-	rt.debounceMu.Unlock()
 }

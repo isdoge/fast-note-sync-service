@@ -2,18 +2,19 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	appconfig "github.com/haierkeys/fast-note-sync-service/internal/config"
 	"github.com/haierkeys/fast-note-sync-service/internal/domain"
 	"github.com/haierkeys/fast-note-sync-service/internal/dto"
 	"github.com/haierkeys/fast-note-sync-service/pkg/code"
-	"github.com/haierkeys/fast-note-sync-service/pkg/util"
 	"go.uber.org/zap"
 )
 
@@ -44,6 +45,7 @@ type NativeDirectoryService interface {
 	Start(ctx context.Context) error
 	Shutdown(ctx context.Context) error
 	SetBroadcaster(b NativeDirectoryBroadcaster)
+	SyncGlobalRuntime(ctx context.Context) error
 
 	Overview(ctx context.Context) (*dto.NativeDirectoryOverview, error)
 	SetGlobalEnabled(ctx context.Context, enabled bool) (*dto.NativeDirectoryOverview, error)
@@ -71,10 +73,13 @@ const (
 // nativeDirRuntime holds the per-mapping goroutines and serialization locks.
 // nativeDirRuntime 持有逐映射协程与串行化锁。
 type nativeDirRuntime struct {
-	id       uint64
-	stopOnce sync.Once
-	stopCh   chan struct{}
-	doneCh   chan struct{}
+	id          uint64
+	uid         int64
+	vaultID     int64
+	stopOnce    sync.Once
+	stopCh      chan struct{}
+	doneCh      chan struct{}
+	reconciling atomic.Int32
 	// wg tracks the runtime goroutines (periodic loop and watcher); one reaper
 	// closes doneCh after they all return.
 	// wg 跟踪运行时协程（周期循环与监听器）；一个回收协程在它们全部退出后关闭 doneCh。
@@ -93,9 +98,11 @@ type nativeDirRuntime struct {
 	suppressed map[string]time.Time
 }
 
-func newNativeDirRuntime(id uint64) *nativeDirRuntime {
+func newNativeDirRuntime(id uint64, uid, vaultID int64) *nativeDirRuntime {
 	return &nativeDirRuntime{
 		id:         id,
+		uid:        uid,
+		vaultID:    vaultID,
 		stopCh:     make(chan struct{}),
 		doneCh:     make(chan struct{}),
 		suppressed: make(map[string]time.Time),
@@ -108,8 +115,32 @@ func (rt *nativeDirRuntime) stop() {
 		if rt.debounceTimer != nil {
 			rt.debounceTimer.Stop()
 		}
-		rt.debounceMu.Unlock()
 		close(rt.stopCh)
+		rt.debounceMu.Unlock()
+	})
+}
+
+func (rt *nativeDirRuntime) scheduleDebounce(delay time.Duration, fn func()) {
+	if delay <= 0 {
+		delay = 2 * time.Second
+	}
+	rt.debounceMu.Lock()
+	defer rt.debounceMu.Unlock()
+	select {
+	case <-rt.stopCh:
+		return
+	default:
+	}
+	if rt.debounceTimer != nil {
+		rt.debounceTimer.Stop()
+	}
+	rt.debounceTimer = time.AfterFunc(delay, func() {
+		select {
+		case <-rt.stopCh:
+			return
+		default:
+		}
+		fn()
 	})
 }
 
@@ -174,6 +205,10 @@ type nativeDirService struct {
 	broadcaster NativeDirectoryBroadcaster
 }
 
+type vaultMutationHookable interface {
+	setVaultMutationHook(fn func(uid, vaultID int64))
+}
+
 // NewNativeDirectoryService creates the native-directory service.
 // NewNativeDirectoryService 创建本地目录服务。
 func NewNativeDirectoryService(
@@ -188,7 +223,7 @@ func NewNativeDirectoryService(
 	setGlobal NativeDirectoryGlobalSetter,
 	tempPath string,
 ) NativeDirectoryService {
-	return &nativeDirService{
+	svc := &nativeDirService{
 		repo:       repo,
 		vaultSvc:   vaultSvc,
 		noteSvc:    noteSvc,
@@ -202,6 +237,81 @@ func NewNativeDirectoryService(
 		runtimes:   make(map[uint64]*nativeDirRuntime),
 		stopCh:     make(chan struct{}),
 		workerDone: make(chan struct{}),
+	}
+	if noteSvc != nil {
+		if h, ok := any(noteSvc).(vaultMutationHookable); ok {
+			h.setVaultMutationHook(svc.NotifyVaultUpdated)
+		}
+		if c := noteSvc.WithClient("native-directory", "native-directory", ""); c != nil {
+			if h, ok := any(c).(vaultMutationHookable); ok {
+				h.setVaultMutationHook(nil)
+			}
+			svc.noteSvc = c
+		}
+	}
+	if fileSvc != nil {
+		if h, ok := any(fileSvc).(vaultMutationHookable); ok {
+			h.setVaultMutationHook(svc.NotifyVaultUpdated)
+		}
+		if c := fileSvc.WithClient("native-directory", "native-directory", ""); c != nil {
+			if h, ok := any(c).(vaultMutationHookable); ok {
+				h.setVaultMutationHook(nil)
+			}
+			svc.fileSvc = c
+		}
+	}
+	if folderSvc != nil {
+		if h, ok := any(folderSvc).(vaultMutationHookable); ok {
+			h.setVaultMutationHook(svc.NotifyVaultUpdated)
+		}
+		if c := folderSvc.WithClient("native-directory", "native-directory", ""); c != nil {
+			if h, ok := any(c).(vaultMutationHookable); ok {
+				h.setVaultMutationHook(nil)
+			}
+			svc.folderSvc = c
+		}
+	}
+	if settingSvc != nil {
+		if h, ok := any(settingSvc).(vaultMutationHookable); ok {
+			h.setVaultMutationHook(svc.NotifyVaultUpdated)
+		}
+		if c := settingSvc.WithClient("native-directory", "native-directory", ""); c != nil {
+			if h, ok := any(c).(vaultMutationHookable); ok {
+				h.setVaultMutationHook(nil)
+			}
+			svc.settingSvc = c
+		}
+	}
+	return svc
+}
+
+// NotifyVaultUpdated schedules debounced reconciliation for active mappings bound
+// to the given user vault after a remote or API/WS mutation.
+// NotifyVaultUpdated 在远端或 API/WS 写入发生后，为对应用户与库上的活跃映射安排防抖对账。
+func (s *nativeDirService) NotifyVaultUpdated(uid, vaultID int64) {
+	if uid <= 0 || vaultID <= 0 || !s.cfg().EnabledValue() {
+		return
+	}
+	s.startMu.Lock()
+	started := s.started
+	s.startMu.Unlock()
+	if !started {
+		return
+	}
+	s.mu.Lock()
+	var matched []*nativeDirRuntime
+	for _, rt := range s.runtimes {
+		if rt.uid == uid && rt.vaultID == vaultID && !rt.isStopped() {
+			matched = append(matched, rt)
+		}
+	}
+	s.mu.Unlock()
+	delay := s.cfg().Debounce()
+	for _, rt := range matched {
+		rtRef := rt
+		rtRef.scheduleDebounce(delay, func() {
+			s.enqueueReconcile(context.Background(), rtRef.id)
+		})
 	}
 }
 
@@ -239,31 +349,70 @@ func (s *nativeDirService) Start(ctx context.Context) error {
 	}
 
 	cfg := s.cfg()
+	if err := s.applyGlobalConfigState(ctx, cfg.EnabledValue()); err != nil {
+		return err
+	}
+	if cfg.EnabledValue() {
+		s.startWorker()
+	}
+	s.logger.Info("native directory service started", zap.Bool("enabled", cfg.EnabledValue()))
+	return nil
+}
+
+// SyncGlobalRuntime aligns live mapping runtimes with the current config.yaml
+// global switch after an in-place hot reload.
+// SyncGlobalRuntime 在 config.yaml 热更新后，使运行中的映射与全局开关保持一致。
+func (s *nativeDirService) SyncGlobalRuntime(ctx context.Context) error {
+	s.startMu.Lock()
+	started := s.started
+	s.startMu.Unlock()
+	if !started {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return s.applyGlobalConfigState(ctx, s.cfg().EnabledValue())
+}
+
+func (s *nativeDirService) applyGlobalConfigState(ctx context.Context, enabled bool) error {
 	mappings, err := s.repo.ListMappings(ctx)
 	if err != nil {
 		return err
 	}
 	for _, m := range mappings {
-		switch {
-		case !cfg.EnabledValue() || !m.Enabled:
-			s.setStatus(ctx, m, domain.NativeDirStatusDisabled, "")
-		case m.Status == domain.NativeDirStatusPaused:
-			s.setStatus(ctx, m, domain.NativeDirStatusPaused, m.LastError)
-		case !m.Initialized:
-			s.setStatus(ctx, m, domain.NativeDirStatusIdle, "awaiting adoption: run action=adopt to establish the baseline")
-		default:
-			if err := s.startRuntime(ctx, m); err != nil {
-				s.setStatus(ctx, m, domain.NativeDirStatusError, err.Error())
-				continue
+		if !enabled {
+			s.stopRuntime(m.ID)
+			if m.Status != domain.NativeDirStatusPaused {
+				s.setStatus(ctx, m, domain.NativeDirStatusDisabled, "")
 			}
-			s.enqueueReconcile(ctx, m.ID)
+			s.purgePendingTasks(ctx, m.ID)
+			continue
 		}
-	}
-
-	if cfg.EnabledValue() {
+		if !m.Enabled {
+			if m.Status != domain.NativeDirStatusPaused {
+				s.setStatus(ctx, m, domain.NativeDirStatusDisabled, "")
+			}
+			continue
+		}
+		if m.Status == domain.NativeDirStatusPaused {
+			s.setStatus(ctx, m, domain.NativeDirStatusPaused, m.LastError)
+			continue
+		}
+		if !m.Initialized {
+			s.setStatus(ctx, m, domain.NativeDirStatusIdle, "awaiting adoption: run action=adopt to establish the baseline")
+			continue
+		}
 		s.startWorker()
+		if err := s.startRuntime(ctx, m); err != nil {
+			var paused *errNativeDirGuardPaused
+			if !errors.As(err, &paused) {
+				s.setStatus(ctx, m, domain.NativeDirStatusError, err.Error())
+			}
+			continue
+		}
+		s.enqueueReconcile(ctx, m.ID)
 	}
-	s.logger.Info("native directory service started", zap.Int("mappings", len(mappings)))
 	return nil
 }
 
@@ -389,35 +538,8 @@ func (s *nativeDirService) SetGlobalEnabled(ctx context.Context, enabled bool) (
 	if err := s.setGlobal(enabled); err != nil {
 		return nil, code.ErrorConfigSaveFailed.WithDetails(err.Error())
 	}
-	mappings, err := s.repo.ListMappings(ctx)
-	if err != nil {
+	if err := s.applyGlobalConfigState(ctx, enabled); err != nil {
 		return nil, code.ErrorDBQuery.WithDetails(err.Error())
-	}
-	for _, m := range mappings {
-		if !enabled {
-			s.stopRuntime(m.ID)
-			s.setStatus(ctx, m, domain.NativeDirStatusDisabled, "")
-			s.purgePendingTasks(ctx, m.ID)
-			continue
-		}
-		if !m.Enabled {
-			s.setStatus(ctx, m, domain.NativeDirStatusDisabled, "")
-			continue
-		}
-		if m.Status == domain.NativeDirStatusPaused {
-			s.setStatus(ctx, m, domain.NativeDirStatusPaused, m.LastError)
-			continue
-		}
-		if !m.Initialized {
-			s.setStatus(ctx, m, domain.NativeDirStatusIdle, "awaiting adoption: run action=adopt to establish the baseline")
-			continue
-		}
-		s.startWorker()
-		if err := s.startRuntime(ctx, m); err != nil {
-			s.setStatus(ctx, m, domain.NativeDirStatusError, err.Error())
-			continue
-		}
-		s.enqueueReconcile(ctx, m.ID)
 	}
 	return s.Overview(ctx)
 }
@@ -466,6 +588,10 @@ func (s *nativeDirService) UpdateMapping(ctx context.Context, id uint64, req *dt
 
 	targetChanged := updated.Path != existing.Path || updated.UID != existing.UID || updated.VaultID != existing.VaultID
 	if targetChanged {
+		if existing.Initialized {
+			return nil, code.ErrorNativeDirMappingInUse.WithDetails(
+				fmt.Sprintf("mapping %d is already initialized; delete and recreate it to change uid, vault or directory path", existing.ID))
+		}
 		items, _ := s.repo.ListItems(ctx, existing.ID)
 		if len(items) > 0 {
 			return nil, code.ErrorNativeDirMappingInUse.WithDetails(
@@ -482,16 +608,25 @@ func (s *nativeDirService) UpdateMapping(ctx context.Context, id uint64, req *dt
 	s.stopRuntime(existing.ID)
 	if updated.Enabled {
 		if !s.cfg().EnabledValue() {
-			s.setStatus(ctx, updated, domain.NativeDirStatusDisabled, "")
+			if updated.Status != domain.NativeDirStatusPaused {
+				s.setStatus(ctx, updated, domain.NativeDirStatusDisabled, "")
+			}
 		} else if updated.Status != domain.NativeDirStatusPaused {
-			if err := s.startRuntime(ctx, updated); err != nil {
-				s.setStatus(ctx, updated, domain.NativeDirStatusError, err.Error())
+			if !updated.Initialized {
+				s.setStatus(ctx, updated, domain.NativeDirStatusIdle, "awaiting adoption: run action=adopt to establish the baseline")
+			} else if err := s.startRuntime(ctx, updated); err != nil {
+				var paused *errNativeDirGuardPaused
+				if !errors.As(err, &paused) {
+					s.setStatus(ctx, updated, domain.NativeDirStatusError, err.Error())
+				}
 			} else {
 				s.enqueueReconcile(ctx, updated.ID)
 			}
 		}
 	} else {
-		s.setStatus(ctx, updated, domain.NativeDirStatusDisabled, "")
+		if updated.Status != domain.NativeDirStatusPaused {
+			s.setStatus(ctx, updated, domain.NativeDirStatusDisabled, "")
+		}
 	}
 	return s.toView(ctx, updated), nil
 }
@@ -525,30 +660,40 @@ func (s *nativeDirService) Action(ctx context.Context, id uint64, action string)
 	result := &dto.NativeDirectoryActionResult{Action: action}
 	switch strings.ToLower(strings.TrimSpace(action)) {
 	case NativeDirectoryActionScan:
+		if err := s.ensurePathAllowed(m); err != nil {
+			return nil, err
+		}
 		preview, err := s.previewScan(ctx, m)
 		if err != nil {
 			return nil, err
 		}
 		m.LastScanAt = time.Now().UnixMilli()
-		m.LastError = ""
-		if m.Enabled && s.cfg().EnabledValue() {
-			m.Status = domain.NativeDirStatusIdle
-		} else {
-			m.Status = domain.NativeDirStatusDisabled
+		if m.Status != domain.NativeDirStatusPaused {
+			m.LastError = ""
+			if m.Enabled && s.cfg().EnabledValue() {
+				m.Status = domain.NativeDirStatusIdle
+			} else {
+				m.Status = domain.NativeDirStatusDisabled
+			}
 		}
 		_ = s.repo.UpdateMapping(ctx, m)
 		result.Preview = preview
 	case NativeDirectoryActionAdopt:
+		if err := s.ensurePathAllowed(m); err != nil {
+			return nil, err
+		}
 		preview, err := s.adopt(ctx, m)
 		if err != nil {
 			return nil, err
 		}
 		m.LastScanAt = time.Now().UnixMilli()
-		m.LastError = ""
-		if m.Enabled && s.cfg().EnabledValue() {
-			m.Status = domain.NativeDirStatusIdle
-		} else {
-			m.Status = domain.NativeDirStatusDisabled
+		if m.Status != domain.NativeDirStatusPaused {
+			m.LastError = ""
+			if m.Enabled && s.cfg().EnabledValue() {
+				m.Status = domain.NativeDirStatusIdle
+			} else {
+				m.Status = domain.NativeDirStatusDisabled
+			}
 		}
 		_ = s.repo.UpdateMapping(ctx, m)
 		result.Preview = preview
@@ -569,6 +714,10 @@ func (s *nativeDirService) Action(ctx context.Context, id uint64, action string)
 			return nil, code.ErrorDBQuery.WithDetails(err.Error())
 		}
 		if err := s.startRuntime(ctx, m); err != nil {
+			var paused *errNativeDirGuardPaused
+			if errors.As(err, &paused) {
+				return nil, code.ErrorNativeDirPathNotAllowed.WithDetails(paused.Reason)
+			}
 			s.setStatus(ctx, m, domain.NativeDirStatusError, err.Error())
 			return nil, code.ErrorServerInternal.WithDetails(err.Error())
 		}
@@ -588,7 +737,21 @@ func (s *nativeDirService) Action(ctx context.Context, id uint64, action string)
 		if !m.Initialized {
 			return nil, code.ErrorNativeDirActionInvalid.WithDetails("mapping has no adopted baseline; run action=adopt first")
 		}
+		if m.Status == domain.NativeDirStatusPaused {
+			return nil, code.ErrorNativeDirActionInvalid.WithDetails("mapping is paused; resume it before rescanning")
+		}
+		if err := s.verifyMountAndMarker(ctx, m, s.getRuntime(m.ID)); err != nil {
+			var paused *errNativeDirGuardPaused
+			if errors.As(err, &paused) {
+				return nil, code.ErrorNativeDirPathNotAllowed.WithDetails(paused.Reason)
+			}
+			return nil, code.ErrorServerInternal.WithDetails(err.Error())
+		}
 		if err := s.startRuntime(ctx, m); err != nil {
+			var paused *errNativeDirGuardPaused
+			if errors.As(err, &paused) {
+				return nil, code.ErrorNativeDirPathNotAllowed.WithDetails(paused.Reason)
+			}
 			return nil, code.ErrorServerInternal.WithDetails(err.Error())
 		}
 		s.enqueueReconcile(ctx, m.ID)
@@ -611,12 +774,19 @@ func (s *nativeDirService) Action(ctx context.Context, id uint64, action string)
 		if !m.Initialized {
 			return nil, code.ErrorNativeDirActionInvalid.WithDetails("mapping has no adopted baseline; run action=adopt first")
 		}
+		if err := s.ensurePathAllowed(m); err != nil {
+			return nil, err
+		}
 		m.Status = domain.NativeDirStatusIdle
 		m.LastError = ""
 		if err := s.repo.UpdateMapping(ctx, m); err != nil {
 			return nil, code.ErrorDBQuery.WithDetails(err.Error())
 		}
 		if err := s.startRuntime(ctx, m); err != nil {
+			var paused *errNativeDirGuardPaused
+			if errors.As(err, &paused) {
+				return nil, code.ErrorNativeDirPathNotAllowed.WithDetails(paused.Reason)
+			}
 			return nil, code.ErrorServerInternal.WithDetails(err.Error())
 		}
 		s.enqueueReconcile(ctx, m.ID)
@@ -660,6 +830,9 @@ func (s *nativeDirService) ResolveConflict(ctx context.Context, id uint64, confl
 	if c.MappingID != m.ID {
 		return nil, code.ErrorNativeDirConflictNotFound
 	}
+	if c.State == domain.NativeDirConflictStateResolved {
+		return nil, code.ErrorNativeDirConflictNotFound.WithDetails("conflict is already resolved")
+	}
 	switch action {
 	case domain.NativeDirConflictActionKeepServer,
 		domain.NativeDirConflictActionKeepLocal,
@@ -668,8 +841,8 @@ func (s *nativeDirService) ResolveConflict(ctx context.Context, id uint64, confl
 	default:
 		return nil, code.ErrorNativeDirActionInvalid.WithDetails(action)
 	}
-	if m.Mode != domain.NativeDirModeBidirectional && (action == domain.NativeDirConflictActionKeepLocal || action == domain.NativeDirConflictActionKeepBoth) {
-		return nil, code.ErrorNativeDirActionInvalid.WithDetails("keep_local/keep_both require a bidirectional mapping")
+	if m.Mode != domain.NativeDirModeBidirectional && action == domain.NativeDirConflictActionKeepLocal {
+		return nil, code.ErrorNativeDirActionInvalid.WithDetails("keep_local requires a bidirectional mapping")
 	}
 
 	resolved, err := s.applyConflictResolution(ctx, m, c, action)
@@ -735,16 +908,33 @@ func (s *nativeDirService) ensurePathAllowed(m *domain.NativeDirMapping) error {
 	if err != nil {
 		return err
 	}
-	realPath, err := filepath.EvalSymlinks(m.Path)
-	if err != nil {
-		return code.ErrorNativeDirPathNotAllowed.WithDetails(err.Error())
+	if len(roots) == 0 {
+		return code.ErrorNativeDirPathNotAllowed.WithDetails("native-directory.allowed-roots is empty")
 	}
-	for _, root := range roots {
-		if pathWithin(root, realPath) {
-			return nil
+	if info, statErr := os.Lstat(m.Path); statErr == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return code.ErrorNativeDirPathNotAllowed.WithDetails("mapping target is a symlink")
 		}
+		realPath, err := filepath.EvalSymlinks(m.Path)
+		if err != nil {
+			return code.ErrorNativeDirPathNotAllowed.WithDetails(err.Error())
+		}
+		for _, root := range roots {
+			if pathWithin(root, realPath) {
+				return nil
+			}
+		}
+		return code.ErrorNativeDirPathNotAllowed.WithDetails(m.Path)
+	} else if !m.Initialized && os.IsNotExist(statErr) {
+		_, _, _, err := s.resolveMappingPath(&dto.NativeDirectoryMappingRequest{
+			Root:         m.RootPath,
+			RelativePath: m.RelativePath,
+			Path:         m.Path,
+		})
+		return err
+	} else {
+		return code.ErrorNativeDirPathNotAllowed.WithDetails(statErr.Error())
 	}
-	return code.ErrorNativeDirPathNotAllowed.WithDetails(m.Path)
 }
 
 // buildMapping validates a request and returns the mapping to persist.
@@ -923,13 +1113,16 @@ func (s *nativeDirService) resolveMappingPath(req *dto.NativeDirectoryMappingReq
 // checkMappingOverlap 拒绝相同或相互嵌套的映射目标。两个映射共用目录会互相争抢
 // 同一批文件，因此直接拒绝而不是悄悄串行化。
 func (s *nativeDirService) checkMappingOverlap(ctx context.Context, full string, existing *domain.NativeDirMapping) error {
-	mappings, err := s.repo.ListMappings(ctx)
-	if err != nil {
-		return code.ErrorDBQuery.WithDetails(err.Error())
-	}
 	realFull := full
 	if resolved, err := filepath.EvalSymlinks(full); err == nil {
 		realFull = resolved
+	}
+	if err := s.checkInternalStorageOverlap(realFull); err != nil {
+		return err
+	}
+	mappings, err := s.repo.ListMappings(ctx)
+	if err != nil {
+		return code.ErrorDBQuery.WithDetails(err.Error())
 	}
 	for _, other := range mappings {
 		if existing != nil && other.ID == existing.ID {
@@ -942,6 +1135,32 @@ func (s *nativeDirService) checkMappingOverlap(ctx context.Context, full string,
 		if pathsOverlap(realFull, otherPath) {
 			return code.ErrorNativeDirMappingConflict.WithDetails(
 				fmt.Sprintf("%s overlaps mapping %d (%s)", realFull, other.ID, otherPath))
+		}
+	}
+	return nil
+}
+
+func (s *nativeDirService) checkInternalStorageOverlap(realFull string) error {
+	candidates := []string{
+		"storage",
+		filepath.Join("storage", "vault"),
+		filepath.Join("storage", "temp"),
+		s.setTempPath(s.tempPath),
+	}
+	for _, c := range candidates {
+		if strings.TrimSpace(c) == "" {
+			continue
+		}
+		abs, err := filepath.Abs(filepath.Clean(c))
+		if err != nil {
+			continue
+		}
+		if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+			abs = resolved
+		}
+		if pathsOverlap(realFull, abs) {
+			return code.ErrorNativeDirPathNotAllowed.WithDetails(
+				fmt.Sprintf("%s overlaps internal storage directory %s", realFull, abs))
 		}
 	}
 	return nil
@@ -971,17 +1190,17 @@ func (s *nativeDirService) startRuntime(ctx context.Context, m *domain.NativeDir
 	if !started {
 		return nil
 	}
+	s.startWorker()
 	s.mu.Lock()
 	if _, ok := s.runtimes[m.ID]; ok {
 		s.mu.Unlock()
 		return nil
 	}
-	rt := newNativeDirRuntime(m.ID)
+	rt := newNativeDirRuntime(m.ID, m.UID, m.VaultID)
 	s.runtimes[m.ID] = rt
 	s.mu.Unlock()
 
-	if err := os.MkdirAll(m.Path, 0o755); err != nil {
-		s.removeRuntime(m.ID)
+	if err := s.verifyMountAndMarker(ctx, m, rt); err != nil {
 		return err
 	}
 	if m.Mode == domain.NativeDirModeBidirectional {
@@ -1141,10 +1360,4 @@ func normalizeExcludePatterns(patterns []string) []string {
 		out = append(out, p)
 	}
 	return out
-}
-
-// hashBytes returns the content hash used by notes and settings.
-// hashBytes 返回笔记与配置使用的内容哈希。
-func hashBytes(data []byte) string {
-	return util.EncodeHash32Bytes(data)
 }

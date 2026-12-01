@@ -611,3 +611,23 @@ attachment-static:
     # - ".jpeg"
     # - ".gif"
     # - ".pdf"
+
+# 内置本地目录同步配置
+# Built-in native directory synchronization configuration
+native-directory:
+  # 是否启用内置本地目录同步（默认关闭）
+  # Enable built-in native directory sync (disabled by default)
+  enabled: false
+  # 管理员显式允许挂载映射的宿主机/容器根路径列表（留空则无法创建映射）
+  # Explicit allowlist of root directories administrators may map (empty disables mapping creation)
+  allowed-roots: []
+  # 本地监听与服务端事件防抖秒数
+  # Debounce window in seconds for local watcher and server mutation events
+  debounce-seconds: 2
+  # 定期兜底全量对账周期（分钟）
+  # Periodic fallback full reconciliation interval in minutes
+  reconcile-interval-minutes: 10
+  # 批量删除护栏：单轮超过绝对数量或百分比任一阈值即暂停等待确认
+  # Deletion guard limits: pause if deletions exceed either items or percent in one cycle
+  max-deletions-per-cycle: 50
+  max-deletion-percent: 20

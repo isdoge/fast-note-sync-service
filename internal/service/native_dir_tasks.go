@@ -28,7 +28,7 @@ func (s *nativeDirService) enqueueReconcile(ctx context.Context, mappingID uint6
 	if err != nil {
 		return
 	}
-	if !m.Enabled || m.Status == domain.NativeDirStatusPaused || !s.cfg().EnabledValue() {
+	if !m.Enabled || !m.Initialized || m.Status == domain.NativeDirStatusPaused || !s.cfg().EnabledValue() {
 		return
 	}
 	has, err := s.repo.HasPendingTask(ctx, mappingID, domain.NativeDirTaskKindReconcile)
@@ -116,7 +116,7 @@ func (s *nativeDirService) runTask(ctx context.Context, task *domain.NativeDirTa
 		s.finishTask(ctx, task, domain.NativeDirTaskStateFailed, "mapping not found")
 		return
 	}
-	if !m.Enabled || m.Status == domain.NativeDirStatusPaused || !s.cfg().EnabledValue() {
+	if !m.Enabled || !m.Initialized || m.Status == domain.NativeDirStatusPaused || !s.cfg().EnabledValue() {
 		s.finishTask(ctx, task, domain.NativeDirTaskStateDone, "mapping disabled or paused")
 		return
 	}
@@ -124,6 +124,11 @@ func (s *nativeDirService) runTask(ctx context.Context, task *domain.NativeDirTa
 	rt := s.getRuntime(m.ID)
 	if rt == nil {
 		if err := s.startRuntime(ctx, m); err != nil {
+			var paused *errNativeDirGuardPaused
+			if errors.As(err, &paused) {
+				s.finishTask(ctx, task, domain.NativeDirTaskStateDone, paused.Reason)
+				return
+			}
 			s.finishTask(ctx, task, domain.NativeDirTaskStateFailed, err.Error())
 			return
 		}

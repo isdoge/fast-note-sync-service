@@ -22,9 +22,17 @@ import (
 // nativeDirCLI 通过服务端已认证的 REST API 通信。每条命令只发一次 HTTP 请求；
 // CLI 不打开数据库、不启动第二个守护进程，也不依赖 WebGUI 专用端点。
 type nativeDirCLI struct {
-	Server string
-	Token  string
-	JSON   bool
+	Server     string
+	Token      string
+	JSON       bool
+	HTTPClient *http.Client
+}
+
+func (c *nativeDirCLI) client(timeout time.Duration) *http.Client {
+	if c.HTTPClient != nil {
+		return c.HTTPClient
+	}
+	return &http.Client{Timeout: timeout}
 }
 
 const (
@@ -79,8 +87,7 @@ func (c *nativeDirCLI) request(method, path string, query url.Values, body io.Re
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
-	client := &http.Client{Timeout: 60 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := c.client(60 * time.Second).Do(req)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s %s failed: %w", method, path, err)
 	}
@@ -117,18 +124,29 @@ func truncateForCLI(value string, limit int) string {
 	return value[:limit] + "..."
 }
 
-func (c *nativeDirCLI) printData(envelope *nativeDirEnvelope) error {
+func (c *nativeDirCLI) printResult(cmd *cobra.Command, envelope *nativeDirEnvelope, raw []byte) error {
+	out := cmd.OutOrStdout()
+	if c.JSON {
+		_, err := fmt.Fprintln(out, string(bytes.TrimSpace(raw)))
+		return err
+	}
 	var pretty bytes.Buffer
 	if err := json.Indent(&pretty, envelope.Data, "", "  "); err != nil {
-		fmt.Println(string(envelope.Data))
-		return nil
+		_, err := fmt.Fprintln(out, string(envelope.Data))
+		return err
 	}
-	fmt.Println(pretty.String())
-	return nil
+	_, err := fmt.Fprintln(out, pretty.String())
+	return err
 }
 
 func newNativeDirCommand() *cobra.Command {
-	cli := &nativeDirCLI{}
+	return newNativeDirCommandWithCLI(&nativeDirCLI{})
+}
+
+func newNativeDirCommandWithCLI(cli *nativeDirCLI) *cobra.Command {
+	if cli == nil {
+		cli = &nativeDirCLI{}
+	}
 	parent := &cobra.Command{
 		Use:   "native-dir",
 		Short: "Manage the built-in native directory feature through the server API. // 通过服务端 API 管理内置本地目录功能。",
@@ -139,11 +157,11 @@ func newNativeDirCommand() *cobra.Command {
 		Use:   "status",
 		Short: "Show the global switch, allowed roots and mappings. // 查看全局开关、允许根与映射。",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			envelope, _, err := cli.request(http.MethodGet, "/api/cli/native-directories", nil, nil, "")
+			envelope, raw, err := cli.request(http.MethodGet, "/api/cli/native-directories", nil, nil, "")
 			if err != nil {
 				return err
 			}
-			return cli.printData(envelope)
+			return cli.printResult(cmd, envelope, raw)
 		},
 	}
 	conflicts := &cobra.Command{
@@ -154,11 +172,11 @@ func newNativeDirCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			envelope, _, err := cli.request(http.MethodGet, fmt.Sprintf("/api/cli/native-directories/%d/conflicts", id), nil, nil, "")
+			envelope, raw, err := cli.request(http.MethodGet, fmt.Sprintf("/api/cli/native-directories/%d/conflicts", id), nil, nil, "")
 			if err != nil {
 				return err
 			}
-			return cli.printData(envelope)
+			return cli.printResult(cmd, envelope, raw)
 		},
 	}
 	conflicts.Flags().Uint64("id", 0, "Mapping ID")
@@ -174,11 +192,11 @@ func newNativeDirCommand() *cobra.Command {
 					return err
 				}
 				payload, _ := json.Marshal(map[string]string{"action": action})
-				envelope, _, err := cli.request(http.MethodPost, fmt.Sprintf("/api/cli/native-directories/%d/actions", id), nil, bytes.NewReader(payload), "application/json")
+				envelope, raw, err := cli.request(http.MethodPost, fmt.Sprintf("/api/cli/native-directories/%d/actions", id), nil, bytes.NewReader(payload), "application/json")
 				if err != nil {
 					return err
 				}
-				return cli.printData(envelope)
+				return cli.printResult(cmd, envelope, raw)
 			},
 		}
 		cmd.Flags().Uint64("id", 0, "Mapping ID")
@@ -194,12 +212,12 @@ func newNativeDirCommand() *cobra.Command {
 			conflictID, _ := cmd.Flags().GetUint64("conflict")
 			action, _ := cmd.Flags().GetString("action")
 			payload, _ := json.Marshal(map[string]string{"action": action})
-			envelope, _, err := cli.request(http.MethodPost,
+			envelope, raw, err := cli.request(http.MethodPost,
 				fmt.Sprintf("/api/cli/native-directories/%d/conflicts/%d/actions", id, conflictID), nil, bytes.NewReader(payload), "application/json")
 			if err != nil {
 				return err
 			}
-			return cli.printData(envelope)
+			return cli.printResult(cmd, envelope, raw)
 		},
 	}
 	resolve.Flags().Uint64("id", 0, "Mapping ID")
@@ -211,6 +229,10 @@ func newNativeDirCommand() *cobra.Command {
 
 	parent.AddCommand(
 		status,
+		actionCommand("scan", "Read-only scan comparing local dir and vault. // 只读扫描本地目录与笔记库。", "scan"),
+		actionCommand("adopt", "Record initial baseline from local dir and vault. // 基于本地目录与库建立初始基线。", "adopt"),
+		actionCommand("enable", "Enable automatic directory synchronization. // 启用本地目录自动同步。", "enable"),
+		actionCommand("disable", "Disable automatic directory synchronization (files kept). // 关闭自动同步（保留文件）。", "disable"),
 		actionCommand("rescan", "Queue a full reconcile. // 排队执行一次全量对账。", "rescan"),
 		actionCommand("pause", "Pause automatic reconciliation. // 暂停自动对账。", "pause"),
 		actionCommand("resume", "Resume a paused mapping. // 恢复已暂停的映射。", "resume"),
@@ -237,8 +259,8 @@ func newNativeDirNoteCommand(cli *nativeDirCLI) *cobra.Command {
 				return err
 			}
 			if cli.JSON {
-				fmt.Println(string(raw))
-				return nil
+				_, err := fmt.Fprintln(cmd.OutOrStdout(), string(bytes.TrimSpace(raw)))
+				return err
 			}
 			var data struct {
 				Content string `json:"content"`
@@ -249,8 +271,8 @@ func newNativeDirNoteCommand(cli *nativeDirCLI) *cobra.Command {
 			if out != "" {
 				return os.WriteFile(out, []byte(data.Content), 0o644)
 			}
-			fmt.Print(data.Content)
-			return nil
+			_, err = fmt.Fprint(cmd.OutOrStdout(), data.Content)
+			return err
 		},
 	}
 	get.Flags().String("vault", "", "Vault name")
@@ -275,11 +297,11 @@ func newNativeDirNoteCommand(cli *nativeDirCLI) *cobra.Command {
 				"path":    notePath,
 				"content": string(content),
 			})
-			envelope, _, err := cli.request(http.MethodPost, "/api/note", nil, bytes.NewReader(payload), "application/json")
+			envelope, raw, err := cli.request(http.MethodPost, "/api/note", nil, bytes.NewReader(payload), "application/json")
 			if err != nil {
 				return err
 			}
-			return cli.printData(envelope)
+			return cli.printResult(cmd, envelope, raw)
 		},
 	}
 	put.Flags().String("vault", "", "Vault name")
@@ -317,7 +339,7 @@ func newNativeDirFileCommand(cli *nativeDirCLI) *cobra.Command {
 				return err
 			}
 			req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(cli.Token))
-			resp, err := (&http.Client{Timeout: 5 * time.Minute}).Do(req)
+			resp, err := cli.client(5 * time.Minute).Do(req)
 			if err != nil {
 				return err
 			}
@@ -325,6 +347,15 @@ func newNativeDirFileCommand(cli *nativeDirCLI) *cobra.Command {
 			if resp.StatusCode != http.StatusOK {
 				body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 				return fmt.Errorf("download failed: http %d: %s", resp.StatusCode, truncateForCLI(string(body), 300))
+			}
+			ct := strings.ToLower(resp.Header.Get("Content-Type"))
+			if resp.Header.Get("ETag") == "" && strings.Contains(ct, "application/json") {
+				body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+				var envelope nativeDirEnvelope
+				if jsonErr := json.Unmarshal(body, &envelope); jsonErr == nil && (!envelope.Status || envelope.Code < 1 || envelope.Code >= 300) {
+					return fmt.Errorf("download failed (code %d): %s", envelope.Code, cliMessage(envelope.Message))
+				}
+				return fmt.Errorf("download returned unexpected JSON response: %s", truncateForCLI(string(body), 300))
 			}
 			tmp := out + ".part"
 			dst, err := os.Create(tmp)
@@ -340,7 +371,19 @@ func newNativeDirFileCommand(cli *nativeDirCLI) *cobra.Command {
 				os.Remove(tmp)
 				return err
 			}
-			return os.Rename(tmp, out)
+			if err := os.Rename(tmp, out); err != nil {
+				return err
+			}
+			if cli.JSON {
+				summary, _ := json.Marshal(map[string]any{
+					"vault": vault,
+					"path":  filePath,
+					"out":   out,
+				})
+				_, err := fmt.Fprintln(cmd.OutOrStdout(), string(summary))
+				return err
+			}
+			return nil
 		},
 	}
 	get.Flags().String("vault", "", "Vault name")
@@ -379,11 +422,11 @@ func newNativeDirFileCommand(cli *nativeDirCLI) *cobra.Command {
 			if err := writer.Close(); err != nil {
 				return err
 			}
-			envelope, _, err := cli.request(http.MethodPost, "/api/file", nil, &body, writer.FormDataContentType())
+			envelope, raw, err := cli.request(http.MethodPost, "/api/file", nil, &body, writer.FormDataContentType())
 			if err != nil {
 				return err
 			}
-			return cli.printData(envelope)
+			return cli.printResult(cmd, envelope, raw)
 		},
 	}
 	put.Flags().String("vault", "", "Vault name")

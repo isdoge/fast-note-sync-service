@@ -180,7 +180,12 @@ type noteService struct {
 	config         *ServiceConfig               // Service configuration // 服务配置
 	backupService  BackupService                // Backup service // 备份服务
 	gitSyncService GitSyncService               // Git sync service // Git 同步服务
+	onVaultUpdated func(uid, vaultID int64)     // Native-directory hook // 本地目录变更通知钩子
 	countTimers    *sync.Map                    // Timers for CountSizeSum debounce // CountSizeSum 防抖计时器
+}
+
+func (s *noteService) setVaultMutationHook(fn func(uid, vaultID int64)) {
+	s.onVaultUpdated = fn
 }
 
 // NewNoteService creates NoteService instance
@@ -227,6 +232,7 @@ func (s *noteService) WithClient(clientType, name, version string) NoteService {
 		config:         s.config,
 		backupService:  s.backupService,
 		gitSyncService: s.gitSyncService,
+		onVaultUpdated: s.onVaultUpdated,
 		countTimers:    s.countTimers, // Share the same timer map // 共享同一个计时器 map
 	}
 }
@@ -573,6 +579,9 @@ func (s *noteService) ModifyOrCreate(ctx context.Context, uid int64, params *dto
 			if s.gitSyncService != nil {
 				go s.gitSyncService.NotifyUpdated(uid, vaultID)
 			}
+			if s.onVaultUpdated != nil {
+				go s.onVaultUpdated(uid, vaultID)
+			}
 
 			return &result{isNew: isNew, dto: s.domainToDTO(updated)}, nil
 		}
@@ -620,6 +629,9 @@ func (s *noteService) ModifyOrCreate(ctx context.Context, uid int64, params *dto
 
 		if s.gitSyncService != nil {
 			go s.gitSyncService.NotifyUpdated(uid, vaultID)
+		}
+		if s.onVaultUpdated != nil {
+			go s.onVaultUpdated(uid, vaultID)
 		}
 
 		return &result{isNew: isNew, dto: s.domainToDTO(created)}, nil
@@ -739,6 +751,9 @@ func (s *noteService) Delete(ctx context.Context, uid int64, params *dto.NoteDel
 	if s.gitSyncService != nil {
 		go s.gitSyncService.NotifyUpdated(uid, vaultID)
 	}
+	if s.onVaultUpdated != nil {
+		go s.onVaultUpdated(uid, vaultID)
+	}
 
 	return s.domainToDTO(note), nil
 }
@@ -818,6 +833,9 @@ func (s *noteService) Restore(ctx context.Context, uid int64, params *dto.NoteRe
 	}
 	if s.gitSyncService != nil {
 		go s.gitSyncService.NotifyUpdated(uid, vaultID)
+	}
+	if s.onVaultUpdated != nil {
+		go s.onVaultUpdated(uid, vaultID)
 	}
 
 	return s.domainToDTO(updated), nil
@@ -980,6 +998,9 @@ func (s *noteService) Rename(ctx context.Context, uid int64, params *dto.NoteRen
 		}
 		if s.gitSyncService != nil {
 			go s.gitSyncService.NotifyUpdated(uid, vaultID)
+		}
+		if s.onVaultUpdated != nil {
+			go s.onVaultUpdated(uid, vaultID)
 		}
 
 		return &result{oldNote: s.domainToDTO(oldNote), newNote: s.domainToDTO(newNoteCreated)}, nil
