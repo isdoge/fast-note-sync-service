@@ -19,6 +19,7 @@ import (
 // 要求生效管理员身份。
 type NativeDirectoryHandler struct {
 	Handler
+	clientsProvider func() []pkgapp.WSClientInfo
 }
 
 // NewNativeDirectoryHandler creates the handler.
@@ -85,6 +86,66 @@ func (h *NativeDirectoryHandler) Vaults(c *gin.Context) {
 		return
 	}
 	pkgapp.NewResponse(c).ToResponse(code.Success.WithData(data))
+}
+
+func isLegacyCLIClient(clientType, clientName string) bool {
+	combined := strings.ToLower(strings.TrimSpace(clientType) + " " + strings.TrimSpace(clientName))
+	return strings.Contains(combined, "fns-cli") ||
+		strings.Contains(combined, "fastnodesync") ||
+		strings.Contains(combined, "fast-note-sync-cli")
+}
+
+// MigrationCheck reports online legacy CLI connections and candidate directories
+// under allowed-roots containing .fns_state.json for the WebGUI migration wizard.
+// MigrationCheck 返回当前在线的旧版 CLI 客户端连接及 allowed-roots 下包含
+// .fns_state.json 的候选迁移目录，供 WebGUI 迁移向导使用。
+func (h *NativeDirectoryHandler) MigrationCheck(c *gin.Context) {
+	if !h.requireAdmin(c) {
+		return
+	}
+
+	candidates := make([]*dto.NativeDirectoryLegacyCandidate, 0)
+	var scanTruncated bool
+	if h.App.NativeDirectoryService != nil {
+		detected, truncated, err := h.App.NativeDirectoryService.DetectLegacyCandidates(c.Request.Context())
+		if err != nil {
+			apperrors.ErrorResponse(c, err)
+			return
+		}
+		if detected != nil {
+			candidates = detected
+		}
+		scanTruncated = truncated
+	}
+
+	var wsClients []pkgapp.WSClientInfo
+	if h.clientsProvider != nil {
+		wsClients = h.clientsProvider()
+	} else if h.WSS != nil {
+		wsClients = h.WSS.GetClients()
+	}
+
+	legacyClients := make([]*dto.NativeDirectoryLegacyClient, 0)
+	for _, cl := range wsClients {
+		if !isLegacyCLIClient(cl.ClientType, cl.ClientName) {
+			continue
+		}
+		legacyClients = append(legacyClients, &dto.NativeDirectoryLegacyClient{
+			UID:           cl.UID,
+			ClientName:    cl.ClientName,
+			ClientType:    cl.ClientType,
+			ClientVersion: cl.ClientVersion,
+			RemoteAddr:    cl.RemoteAddr,
+			TokenID:       cl.TokenID,
+			StartTime:     cl.StartTime.String(),
+		})
+	}
+
+	pkgapp.NewResponse(c).ToResponse(code.Success.WithData(&dto.NativeDirectoryMigrationCheck{
+		OnlineLegacyClients: legacyClients,
+		Candidates:          candidates,
+		ScanTruncated:       scanTruncated,
+	}))
 }
 
 // UpdateSettings toggles the global runtime switch and persists it.

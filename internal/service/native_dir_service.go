@@ -48,6 +48,7 @@ type NativeDirectoryService interface {
 	SyncGlobalRuntime(ctx context.Context) error
 
 	Overview(ctx context.Context) (*dto.NativeDirectoryOverview, error)
+	DetectLegacyCandidates(ctx context.Context) ([]*dto.NativeDirectoryLegacyCandidate, bool, error)
 	SetGlobalEnabled(ctx context.Context, enabled bool) (*dto.NativeDirectoryOverview, error)
 	GetMapping(ctx context.Context, id uint64) (*dto.NativeDirectoryMappingView, error)
 	CreateMapping(ctx context.Context, req *dto.NativeDirectoryMappingRequest) (*dto.NativeDirectoryMappingView, error)

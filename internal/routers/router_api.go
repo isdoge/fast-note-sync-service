@@ -307,6 +307,7 @@ func registerAPIRoutes(r *gin.Engine, appContainer *app.App, wss *pkgapp.Websock
 				webguiGroup.POST("/admin/native-directories/settings", nativeDirHandler.UpdateSettings)
 				webguiGroup.POST("/admin/native-directories", nativeDirHandler.Create)
 				webguiGroup.GET("/admin/native-directories/vaults", nativeDirHandler.Vaults)
+				webguiGroup.GET("/admin/native-directories/migration-check", nativeDirHandler.MigrationCheck)
 				webguiGroup.GET("/admin/native-directories/:id", nativeDirHandler.Get)
 				webguiGroup.PUT("/admin/native-directories/:id", nativeDirHandler.Update)
 				webguiGroup.DELETE("/admin/native-directories/:id", nativeDirHandler.Delete)

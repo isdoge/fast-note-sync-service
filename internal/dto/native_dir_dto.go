@@ -122,3 +122,33 @@ type NativeDirectoryConflictView struct {
 	Resolution     string `json:"resolution,omitempty"`
 	CreatedAt      string `json:"createdAt"`
 }
+
+// NativeDirectoryLegacyClient reports one currently connected legacy CLI client.
+// NativeDirectoryLegacyClient 报告一个当前在线的旧版 CLI 客户端连接。
+type NativeDirectoryLegacyClient struct {
+	UID           string `json:"uid"`
+	ClientName    string `json:"clientName"`
+	ClientType    string `json:"clientType"`
+	ClientVersion string `json:"clientVersion"`
+	RemoteAddr    string `json:"remoteAddr"`
+	TokenID       int64  `json:"tokenId"`
+	StartTime     string `json:"startTime"`
+}
+
+// NativeDirectoryLegacyCandidate reports a directory under allowed-roots that contains a legacy .fns_state.json file.
+// NativeDirectoryLegacyCandidate 报告 allowed-roots 下包含旧版 .fns_state.json 状态文件的目录。
+type NativeDirectoryLegacyCandidate struct {
+	Root           string `json:"root"`
+	RelativePath   string `json:"relativePath"`
+	Path           string `json:"path"`
+	HasStateFile   bool   `json:"hasStateFile"`
+	AlreadyAdopted bool   `json:"alreadyAdopted"`
+}
+
+// NativeDirectoryMigrationCheck summarizes online legacy CLI clients and candidate directories for WebGUI migration.
+// NativeDirectoryMigrationCheck 汇总在线旧版 CLI 客户端及候选迁移目录，供 WebGUI 迁移向导使用。
+type NativeDirectoryMigrationCheck struct {
+	OnlineLegacyClients []*NativeDirectoryLegacyClient    `json:"onlineLegacyClients"`
+	Candidates          []*NativeDirectoryLegacyCandidate `json:"candidates"`
+	ScanTruncated       bool                              `json:"scanTruncated"`
+}
