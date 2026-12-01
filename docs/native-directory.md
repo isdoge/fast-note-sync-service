@@ -64,6 +64,7 @@ native-directory:
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/api/admin/native-directories` | 全局开关、允许根、全部映射 |
+| GET | `/api/admin/native-directories/vaults?uid=N` | 列出所选用户的笔记库（仅 WebGUI 管理员，独立于 `/api/vault`） |
 | POST | `/api/admin/native-directories/settings` | `{"enabled":true/false}`，持久化全局开关 |
 | POST | `/api/admin/native-directories` | 创建映射 |
 | GET | `/api/admin/native-directories/:id` | 单条映射与实时计数 |
@@ -76,6 +77,8 @@ native-directory:
 创建/修改字段：`name`、`uid`、`vaultId`、`mode`（`readonly`/`bidirectional`）、`root`+`relativePath` 或 `path`、`includeNotes`、`includeAttachments`、`includeFolders`、`includeSettings`、`excludePatterns`、`enabled`。`includeNotes`/`includeAttachments`/`includeFolders` 缺省为 true，`includeSettings` 缺省为 false。
 
 映射视图包含 `initialized`、`status`、`lastScanAt`、`lastSyncAt`、`pendingCount`、`failedCount`、`conflictCount`、`lastError`。
+
+`actions` 的响应固定为 `{action, mapping, preview?}`：`preview` 仅在 `scan`/`adopt` 时返回。
 
 ## 内置 CLI
 
@@ -106,5 +109,5 @@ fns-server native-dir --server ... file put --vault notes --path attachments/a.p
 - 任务队列与周期：`internal/service/native_dir_tasks.go`
 - 文件监听：`internal/service/native_dir_watcher.go`
 - 服务编排：`internal/service/native_dir_service.go`
-- 管理 API：`internal/routers/api_router/handler_native_dir.go`
+- 管理 API：`internal/routers/api_router/handler_native_dir.go`（含跨用户 vault 列表）
 - CLI：`cmd/native_dir.go`
