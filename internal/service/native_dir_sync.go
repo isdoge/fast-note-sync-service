@@ -501,6 +501,11 @@ func (s *nativeDirService) materializeResource(ctx context.Context, m *domain.Na
 		return nil
 	case domain.NativeDirKindSetting:
 		setting, err := s.settingSvc.Get(ctx, m.UID, &dto.SettingGetRequest{Vault: m.VaultName, Path: a.Server.Path, PathHash: pathHash})
+		if errors.Is(err, code.ErrorSettingNotFound) && a.Server.PathHash != pathHash {
+			// Legacy rows stored via /api/setting before PathHash backfill can have empty
+			// PathHash; retry with the server row's literal PathHash when present.
+			setting, err = s.settingSvc.Get(ctx, m.UID, &dto.SettingGetRequest{Vault: m.VaultName, PathHash: a.Server.PathHash})
+		}
 		if err != nil {
 			return err
 		}

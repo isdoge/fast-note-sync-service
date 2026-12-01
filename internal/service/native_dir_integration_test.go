@@ -472,3 +472,48 @@ func TestNativeDirIntegration_ConflictsAndMountGuard(t *testing.T) {
 	assert.Equal(t, domain.NativeDirStatusPaused, pausedView.Status)
 	assert.Contains(t, pausedView.LastError, "mount guard")
 }
+
+func TestNativeDirSettingEmptyPathHashRegression(t *testing.T) {
+	env := newNativeDirIntegrationEnv(t)
+	ctx := context.Background()
+
+	_, created, err := env.settingSvc.ModifyOrCreate(ctx, 1, &dto.SettingModifyOrCreateRequest{
+		Vault:   env.vault.Name,
+		Path:    ".obsidian/app.json",
+		Content: "{\"strictLineBreaks\":true}\n",
+	}, false)
+	require.NoError(t, err)
+	assert.Equal(t, util.EncodeHash32(".obsidian/app.json"), created.PathHash)
+
+	got, err := env.settingSvc.Get(ctx, 1, &dto.SettingGetRequest{
+		Vault: env.vault.Name,
+		Path:  ".obsidian/app.json",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, created.ContentHash, got.ContentHash)
+
+	mirrorDir := filepath.Join(env.root, "setting-mirror")
+	require.NoError(t, os.MkdirAll(mirrorDir, 0o755))
+	m, err := env.svc.CreateMapping(ctx, &dto.NativeDirectoryMappingRequest{
+		Name:            "Setting Mirror",
+		UID:             1,
+		VaultID:         env.vault.ID,
+		Path:            mirrorDir,
+		Mode:            domain.NativeDirModeBidirectional,
+		IncludeNotes:    util.Ptr(true),
+		IncludeFiles:    util.Ptr(true),
+		IncludeFolders:  util.Ptr(true),
+		IncludeSettings: util.Ptr(true),
+		Enabled:         util.Ptr(false),
+	})
+	require.NoError(t, err)
+	_, err = env.svc.Action(ctx, m.ID, service.NativeDirectoryActionAdopt)
+	require.NoError(t, err)
+	_, err = env.svc.Action(ctx, m.ID, service.NativeDirectoryActionEnable)
+	require.NoError(t, err)
+	env.waitIdle(t, m.ID)
+
+	raw, err := os.ReadFile(filepath.Join(mirrorDir, ".obsidian", "app.json"))
+	require.NoError(t, err)
+	assert.Equal(t, "{\"strictLineBreaks\":true}\n", string(raw))
+}
