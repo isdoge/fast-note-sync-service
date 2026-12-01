@@ -127,6 +127,15 @@ func runUserAuthMiddlewareWithRequest(t *testing.T, tokenService *fakeMiddleware
 	router.GET("/api/some/new/route", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"code": code.Success.Code(), "status": true})
 	})
+	router.GET("/api/cli/native-directories", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"code": code.Success.Code(), "status": true})
+	})
+	router.GET("/api/cli/native-directories/:id/conflicts", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"code": code.Success.Code(), "status": true})
+	})
+	router.POST("/api/cli/native-directories/:id/actions", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"code": code.Success.Code(), "status": true})
+	})
 	router.DELETE("/api/note/recycle-clear", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"code": code.Success.Code(), "status": true})
 	})
@@ -297,6 +306,33 @@ func TestUserAuthTokenWithConfig_ShareRequiresNoteScope(t *testing.T) {
 		req.Header.Set("x-client", "ObsidianPlugin")
 	})
 	assert.Equal(t, code.Success.Code(), res.Code, "note_r 应可列出分享")
+}
+
+// 内置 CLI 的目录管理路由按配置读/写归类：受限笔记令牌不得借空功能点访问，
+// 配置权限与登录令牌可用；handler 仍会校验生效管理员。
+func TestUserAuthTokenWithConfig_NativeDirectoryCLIRoutes(t *testing.T) {
+	token := newMiddlewareJWT(t, "test-secret", "nonce-ok")
+	run := func(scope, method, path string) int {
+		res := runUserAuthMiddlewareWithRequest(t, &fakeMiddlewareTokenService{activeToken: &domain.AuthToken{
+			ID: 7, UID: 1, TokenString: "nonce-ok", Status: 1,
+			Scope: scope + " p:rest c:ObsidianPlugin", IssueType: 2,
+			ExpiredAt: time.Now().Add(time.Hour),
+		}}, token, method, path, func(req *http.Request) {
+			req.Header.Set("x-client", "ObsidianPlugin")
+		})
+		return res.Code
+	}
+
+	assert.Equal(t, code.ErrorAuthTokenScopeRestricted.Code(),
+		run("f:note_rw", http.MethodGet, "/api/cli/native-directories"),
+		"note-only token must not list mappings")
+	assert.Equal(t, code.ErrorAuthTokenScopeRestricted.Code(),
+		run("f:note_rw", http.MethodPost, "/api/cli/native-directories/1/actions"),
+		"note-only token must not control mappings")
+	assert.Equal(t, code.Success.Code(),
+		run("f:config_r", http.MethodGet, "/api/cli/native-directories/1/conflicts"))
+	assert.Equal(t, code.Success.Code(),
+		run("f:config_rw", http.MethodPost, "/api/cli/native-directories/1/actions"))
 }
 
 // 未归类路径（普通鉴权组内新增路由却没进 restRouteFunction 表）必须拒绝。
