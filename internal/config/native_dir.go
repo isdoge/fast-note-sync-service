@@ -39,9 +39,9 @@ type NativeDirectoryConfig struct {
 
 	// MaxDeletionsPerCycle and MaxDeletionPercent form the deletion guard: when a
 	// reconcile would delete more than either threshold, the mapping pauses
-	// instead of deleting. 0 disables the corresponding threshold.
+	// instead of deleting. <=0 falls back to the default value.
 	// MaxDeletionsPerCycle 与 MaxDeletionPercent 组成删除保护：一次对账要删除的
-	// 数量超过任一阈值时暂停映射而不是删除。0 表示关闭该阈值。
+	// 数量超过任一阈值时暂停映射而不是删除。<=0 时使用默认值。
 	MaxDeletionsPerCycle int `yaml:"max-deletions-per-cycle" default:"50"`
 	MaxDeletionPercent   int `yaml:"max-deletion-percent" default:"20"`
 }
