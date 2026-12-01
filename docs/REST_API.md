@@ -1790,6 +1790,7 @@ For full semantics and CLI usage, see [docs/native-directory.md](./native-direct
 
 ### Overview & Settings (WebGUI Admin)
 - `GET /api/admin/native-directories` — returns `{ enabled, allowedRoots, mappings }`.
+- `GET /api/admin/native-directories/migration-check` — detects currently connected legacy CLI (`fns-cli`) WebSocket clients and runs a bounded scan (depth 3, max 500 dirs) under `allowed-roots` for `.fns_state.json` candidates.
 - `GET /api/admin/native-directories/vaults?uid=<uid>` — lists vaults of target user UID for mapping creation.
 - `POST /api/admin/native-directories/settings` — toggles global switch `{ "enabled": true|false }` and hot-reloads in place.
 

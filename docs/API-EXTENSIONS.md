@@ -450,7 +450,7 @@ failure. Assets include `name`, `downloadUrl` and `size`.
 See [docs/native-directory.md](./native-directory.md) for the complete architecture, lifecycle (`scan -> adopt -> enable`), safety guards, and `FastNodeSync-CLI` migration guide.
 
 - **WebGUI Admin Endpoints** (`requireEffectiveAdmin` + `x-client: WebGUI`):
-  `GET /api/admin/native-directories`, `GET /api/admin/native-directories/vaults?uid=N`, `POST /api/admin/native-directories/settings`, `POST /api/admin/native-directories`, `GET/PUT/DELETE /api/admin/native-directories/:id`, `POST /api/admin/native-directories/:id/actions`, `GET /api/admin/native-directories/:id/conflicts`, `POST /api/admin/native-directories/:id/conflicts/:conflictId/actions`.
+  `GET /api/admin/native-directories`, `GET /api/admin/native-directories/migration-check`, `GET /api/admin/native-directories/vaults?uid=N`, `POST /api/admin/native-directories/settings`, `POST /api/admin/native-directories`, `GET/PUT/DELETE /api/admin/native-directories/:id`, `POST /api/admin/native-directories/:id/actions`, `GET /api/admin/native-directories/:id/conflicts`, `POST /api/admin/native-directories/:id/conflicts/:conflictId/actions`.
 - **CLI Mirror Endpoints** (`requireEffectiveAdmin` + `config_r`/`config_w`, for manual admin API tokens):
   `GET /api/cli/native-directories`, `GET /api/cli/native-directories/:id`, `POST /api/cli/native-directories/:id/actions`, `GET /api/cli/native-directories/:id/conflicts`, `POST /api/cli/native-directories/:id/conflicts/:conflictId/actions`.
 - **CLI Subcommands**:
