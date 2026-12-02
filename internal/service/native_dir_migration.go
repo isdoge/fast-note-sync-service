@@ -7,12 +7,14 @@ import (
 	"strings"
 
 	"github.com/haierkeys/fast-note-sync-service/internal/dto"
+	"gopkg.in/yaml.v3"
 )
 
 const (
-	legacyScanMaxDepth  = 3
-	legacyScanMaxDirs   = 500
-	legacyStateFileName = ".fns_state.json"
+	legacyScanMaxDepth   = 3
+	legacyScanMaxDirs    = 500
+	legacyStateFileName  = ".fns_state.json"
+	legacyConfigMaxBytes = 64 * 1024
 )
 
 func shouldSkipLegacyScanDir(name string) bool {
@@ -86,11 +88,12 @@ func (s *nativeDirService) DetectLegacyCandidates(ctx context.Context) ([]*dto.N
 					}
 					_, markerErr := os.Lstat(filepath.Join(item.dir, nativeDirInternalDir, "marker.json"))
 					candidates = append(candidates, &dto.NativeDirectoryLegacyCandidate{
-						Root:           rawRoot,
-						RelativePath:   relSlash,
-						Path:           item.dir,
-						HasStateFile:   true,
-						AlreadyAdopted: markerErr == nil,
+						Root:            rawRoot,
+						RelativePath:    relSlash,
+						Path:            item.dir,
+						HasStateFile:    true,
+						AlreadyAdopted:  markerErr == nil,
+						SuggestedConfig: readNearbyLegacyConfigHint(cleanedRoot, item.dir),
 					})
 				}
 			}
@@ -118,4 +121,67 @@ func (s *nativeDirService) DetectLegacyCandidates(ctx context.Context) ([]*dto.N
 	}
 
 	return candidates, truncated, nil
+}
+
+// readNearbyLegacyConfigHint reads strictly non-sensitive defaults (vault and
+// sync filters) from config.yaml/yml in candidateDir or its parent when both
+// stay inside cleanedRoot. Credentials are never decoded or returned.
+// readNearbyLegacyConfigHint 从候选目录或仍在白名单根内的上级目录读取
+// config.yaml/yml 的非敏感默认值（仅 vault 与 sync 过滤字段），严禁解码或返回凭据。
+func readNearbyLegacyConfigHint(cleanedRoot, candidateDir string) *dto.NativeDirectoryLegacyConfigHint {
+	resolvedRoot, err := filepath.EvalSymlinks(cleanedRoot)
+	if err != nil {
+		return nil
+	}
+	dirs := []string{candidateDir}
+	if parentDir := filepath.Dir(candidateDir); candidateDir != cleanedRoot && parentDir != candidateDir && pathWithin(cleanedRoot, parentDir) {
+		dirs = append(dirs, parentDir)
+	}
+	for _, dir := range dirs {
+		for _, name := range []string{"config.yaml", "config.yml"} {
+			candidateFile := filepath.Join(dir, name)
+			info, statErr := os.Lstat(candidateFile)
+			if statErr != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > legacyConfigMaxBytes {
+				continue
+			}
+			resolvedFile, evalErr := filepath.EvalSymlinks(candidateFile)
+			if evalErr != nil || !pathWithin(resolvedRoot, resolvedFile) {
+				continue
+			}
+			rawBytes, readErr := os.ReadFile(resolvedFile)
+			if readErr != nil {
+				continue
+			}
+			var parsed struct {
+				Server struct {
+					Vault string `yaml:"vault"`
+				} `yaml:"server"`
+				Sync struct {
+					SyncNotes       *bool    `yaml:"sync_notes"`
+					SyncFiles       *bool    `yaml:"sync_files"`
+					SyncConfig      *bool    `yaml:"sync_config"`
+					ExcludePatterns []string `yaml:"exclude_patterns"`
+				} `yaml:"sync"`
+			}
+			if yamlErr := yaml.Unmarshal(rawBytes, &parsed); yamlErr != nil {
+				continue
+			}
+			vaultName := strings.TrimSpace(parsed.Server.Vault)
+			excludes := normalizeExcludePatterns(parsed.Sync.ExcludePatterns)
+			if vaultName == "" && parsed.Sync.SyncNotes == nil && parsed.Sync.SyncFiles == nil && parsed.Sync.SyncConfig == nil && len(excludes) == 0 {
+				continue
+			}
+			hint := &dto.NativeDirectoryLegacyConfigHint{
+				VaultName:          vaultName,
+				IncludeNotes:       parsed.Sync.SyncNotes,
+				IncludeAttachments: parsed.Sync.SyncFiles,
+				IncludeSettings:    parsed.Sync.SyncConfig,
+			}
+			if len(excludes) > 0 {
+				hint.ExcludePatterns = excludes
+			}
+			return hint
+		}
+	}
+	return nil
 }

@@ -135,14 +135,25 @@ type NativeDirectoryLegacyClient struct {
 	StartTime     string `json:"startTime"`
 }
 
+// NativeDirectoryLegacyConfigHint holds strictly non-sensitive defaults extracted from a nearby FastNodeSync-CLI config file.
+// NativeDirectoryLegacyConfigHint 仅保存从邻近 FastNodeSync-CLI 配置文件中提取的非敏感默认字段。
+type NativeDirectoryLegacyConfigHint struct {
+	VaultName          string   `json:"vaultName,omitempty"`
+	IncludeNotes       *bool    `json:"includeNotes,omitempty"`
+	IncludeAttachments *bool    `json:"includeAttachments,omitempty"`
+	IncludeSettings    *bool    `json:"includeSettings,omitempty"`
+	ExcludePatterns    []string `json:"excludePatterns,omitempty"`
+}
+
 // NativeDirectoryLegacyCandidate reports a directory under allowed-roots that contains a legacy .fns_state.json file.
 // NativeDirectoryLegacyCandidate 报告 allowed-roots 下包含旧版 .fns_state.json 状态文件的目录。
 type NativeDirectoryLegacyCandidate struct {
-	Root           string `json:"root"`
-	RelativePath   string `json:"relativePath"`
-	Path           string `json:"path"`
-	HasStateFile   bool   `json:"hasStateFile"`
-	AlreadyAdopted bool   `json:"alreadyAdopted"`
+	Root            string                           `json:"root"`
+	RelativePath    string                           `json:"relativePath"`
+	Path            string                           `json:"path"`
+	HasStateFile    bool                             `json:"hasStateFile"`
+	AlreadyAdopted  bool                             `json:"alreadyAdopted"`
+	SuggestedConfig *NativeDirectoryLegacyConfigHint `json:"suggestedConfig,omitempty"`
 }
 
 // NativeDirectoryMigrationCheck summarizes online legacy CLI clients and candidate directories for WebGUI migration.
