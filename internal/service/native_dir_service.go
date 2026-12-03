@@ -1098,8 +1098,8 @@ func (s *nativeDirService) resolveMappingPath(req *dto.NativeDirectoryMappingReq
 	} else if !os.IsNotExist(statErr) {
 		return "", "", "", code.ErrorNativeDirPathNotAllowed.WithDetails(statErr.Error())
 	}
-	if parent := filepath.Dir(realFull); parent != realRoot {
-		if _, statErr := os.Stat(parent); statErr == nil {
+	if realFull != realRoot {
+		if parent := filepath.Dir(realFull); parent != realRoot {
 			if err := ensureSymlinkedParentInside(realRoot, parent); err != nil {
 				return "", "", "", code.ErrorNativeDirPathNotAllowed.WithDetails(err.Error())
 			}

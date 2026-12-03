@@ -93,6 +93,86 @@ func TestNativeDirPathSafety(t *testing.T) {
 	assert.True(t, ok)
 }
 
+func TestNativeDirResolveMappingPath(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "vault-root")
+	outside := filepath.Join(base, "outside")
+	require.NoError(t, os.MkdirAll(root, 0o755))
+	require.NoError(t, os.MkdirAll(outside, 0o755))
+	require.NoError(t, os.Symlink(outside, filepath.Join(root, "escape")))
+
+	realRoot, err := filepath.EvalSymlinks(root)
+	require.NoError(t, err)
+
+	svc := newNativeDirTestServiceWithConfig(&nativeDirStubRepo{}, appconfig.NativeDirectoryConfig{
+		AllowedRoots: []string{root},
+	})
+
+	// 1. Root + empty relativePath maps directly to allowed root without climbing to its parent.
+	gotRoot, gotRel, gotFull, err := svc.resolveMappingPath(&dto.NativeDirectoryMappingRequest{
+		Root:         root,
+		RelativePath: "",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, realRoot, gotRoot)
+	assert.Equal(t, "", gotRel)
+	assert.Equal(t, realRoot, gotFull)
+
+	// 2. Full path matching the allowed root directly also succeeds.
+	gotRoot, gotRel, gotFull, err = svc.resolveMappingPath(&dto.NativeDirectoryMappingRequest{
+		Path: root,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, realRoot, gotRoot)
+	assert.Equal(t, "", gotRel)
+	assert.Equal(t, realRoot, gotFull)
+
+	// 3. Direct subdirectory before and after creation on disk.
+	wantSub := filepath.Join(realRoot, "doge")
+	gotRoot, gotRel, gotFull, err = svc.resolveMappingPath(&dto.NativeDirectoryMappingRequest{
+		Root:         root,
+		RelativePath: "doge",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, realRoot, gotRoot)
+	assert.Equal(t, "doge", gotRel)
+	assert.Equal(t, wantSub, gotFull)
+
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "doge"), 0o755))
+	gotRoot, gotRel, gotFull, err = svc.resolveMappingPath(&dto.NativeDirectoryMappingRequest{
+		Root:         root,
+		RelativePath: "doge",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, realRoot, gotRoot)
+	assert.Equal(t, "doge", gotRel)
+	assert.Equal(t, wantSub, gotFull)
+
+	// 4. Nested nonexistent relativePath inside the allowed root succeeds.
+	gotRoot, gotRel, gotFull, err = svc.resolveMappingPath(&dto.NativeDirectoryMappingRequest{
+		Root:         root,
+		RelativePath: "nested/deep",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, realRoot, gotRoot)
+	assert.Equal(t, "nested/deep", gotRel)
+	assert.Equal(t, filepath.Join(realRoot, "nested", "deep"), gotFull)
+
+	// 5. Direct symlink target escaping outside root is rejected.
+	_, _, _, err = svc.resolveMappingPath(&dto.NativeDirectoryMappingRequest{
+		Root:         root,
+		RelativePath: "escape",
+	})
+	require.Error(t, err)
+
+	// 6. Nonexistent child beneath an escaping symlink ancestor is rejected even when sub does not exist.
+	_, _, _, err = svc.resolveMappingPath(&dto.NativeDirectoryMappingRequest{
+		Root:         root,
+		RelativePath: "escape/sub/deep",
+	})
+	require.Error(t, err)
+}
+
 func TestNativeDirLocalClassification(t *testing.T) {
 	m := &domain.NativeDirMapping{IncludeNotes: true, IncludeFiles: true}
 	kind, ok := nativeDirClassifyLocal("a.md", m)
