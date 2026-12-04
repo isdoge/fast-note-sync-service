@@ -615,6 +615,12 @@ func decodeStringList(raw string) []string {
 	return list
 }
 
+func (r *nativeDirRepository) DeleteConflict(ctx context.Context, id uint64) error {
+	return r.write(ctx, func(db *gorm.DB) error {
+		return db.Where("id = ?", id).Delete(&model.NativeDirConflict{}).Error
+	})
+}
+
 func (r *nativeDirRepository) DeleteConflicts(ctx context.Context, mappingID uint64) error {
 	return r.write(ctx, func(db *gorm.DB) error {
 		return db.Where("mapping_id = ?", mappingID).Delete(&model.NativeDirConflict{}).Error

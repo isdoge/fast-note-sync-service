@@ -135,6 +135,14 @@ type NoteRepository interface {
 	// UpdateMtime 更新笔记修改时间
 	UpdateMtime(ctx context.Context, mtime int64, id, uid int64) error
 
+	// UpdateContentHashIfCurrent 仅在行内 content_hash 仍等于 expectedHash 时把
+	// content_hash 就地改写为 newHash（CAS），且不刷新 updated_timestamp 或 revision。
+	// 用于旧版非 BMP 笔记码点哈希向 UTF-16 口径静默迁移。
+	// UpdateContentHashIfCurrent rewrites content_hash in place only while the row still
+	// carries expectedHash (CAS), leaving updated_timestamp and revision untouched. Used
+	// to realign legacy codepoint note hashes onto UTF-16 without triggering sync churn.
+	UpdateContentHashIfCurrent(ctx context.Context, id, uid int64, expectedHash, newHash string) (bool, error)
+
 	// UpdateActionMtime 更新笔记类型并修改时间
 	UpdateActionMtime(ctx context.Context, action NoteAction, mtime int64, id, uid int64) error
 

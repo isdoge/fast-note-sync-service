@@ -75,6 +75,7 @@ func (s *nativeDirService) reconcileLocked(ctx context.Context, m *domain.Native
 		s.setStatus(ctx, m, domain.NativeDirStatusError, err.Error())
 		return nil, err
 	}
+	s.realignLegacyNoteHashes(ctx, m, server, local, true)
 	items, err := s.loadItems(ctx, m.ID)
 	if err != nil {
 		s.setStatus(ctx, m, domain.NativeDirStatusError, err.Error())
@@ -470,6 +471,23 @@ func (s *nativeDirService) materializeResource(ctx context.Context, m *domain.Na
 		localHash, hashErr := nativeDirHashFile(abs, domain.NativeDirKindNote)
 		if hashErr != nil {
 			return hashErr
+		}
+		if serverHash != "" && serverHash != localHash && util.HasNonBMPRune(note.Content) {
+			canonical := util.EncodeHash32(note.Content)
+			legacy := util.EncodeHash32Codepoint(note.Content)
+			if legacy != canonical && serverHash == legacy && localHash == canonical {
+				if realigner, ok := any(s.noteSvc).(noteLegacyHashRealigner); ok {
+					aligned, rerr := realigner.RealignLegacyContentHash(ctx, m.UID, m.VaultName, a.Server.Path, pathHash, legacy, canonical)
+					if rerr != nil {
+						s.logger.Warn("native directory: realign legacy note hash during materialize failed",
+							zap.Uint64("mappingId", m.ID), zap.String("path", a.Path), zap.Error(rerr))
+					} else if aligned {
+						serverHash = canonical
+					}
+				} else {
+					serverHash = canonical
+				}
+			}
 		}
 		item := itemFor(a)
 		if err := nativeDirPersistMaterialized(ctx, s, m, a, item, localHash, serverHash, note.Revision, note.ID, note.Mtime); err != nil {

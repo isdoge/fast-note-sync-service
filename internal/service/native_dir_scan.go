@@ -799,6 +799,84 @@ func (s *nativeDirService) collectLocalForScanOrAdopt(m *domain.NativeDirMapping
 	return local, total, err
 }
 
+type noteLegacyHashRealigner interface {
+	RealignLegacyContentHash(ctx context.Context, uid int64, vault, path, pathHash, expectedLegacyHash, canonicalHash string) (bool, error)
+}
+
+// realignLegacyNoteHashes detects live notes whose stored server content_hash still uses
+// the legacy FastNodeSync-CLI codepoint hash while the local file matches the exact same
+// body hashed in UTF-16. When persist is true, it atomically realigns the note row in DB
+// and clears any false pending conflict created by that historical hash mismatch.
+// realignLegacyNoteHashes 检测库中仍存旧版码点 content_hash、但本地文件正文完全一致的
+// 非 BMP 笔记；persist 为 true 时通过 CAS 原地校正库内哈希并清理由此产生的假冲突。
+func (s *nativeDirService) realignLegacyNoteHashes(
+	ctx context.Context,
+	m *domain.NativeDirMapping,
+	server map[string]*nativeDirServerEntry,
+	local map[string]*nativeDirLocalEntry,
+	persist bool,
+) {
+	if s.noteSvc == nil || m == nil || !m.IncludeNotes {
+		return
+	}
+	realignedPaths := make(map[string]bool)
+	for p, se := range server {
+		if se == nil || se.Tombstone || se.Kind != domain.NativeDirKindNote || se.Hash == "" {
+			continue
+		}
+		le := local[p]
+		if le == nil || le.IsDir || le.Hash == "" || se.Hash == le.Hash {
+			continue
+		}
+		pathHash := firstNonEmpty(se.PathHash, util.EncodeHash32(se.Path))
+		note, err := s.noteSvc.Get(ctx, m.UID, &dto.NoteGetRequest{
+			Vault:    m.VaultName,
+			Path:     se.Path,
+			PathHash: pathHash,
+		})
+		if err != nil || note == nil || !util.HasNonBMPRune(note.Content) {
+			continue
+		}
+		canonical := util.EncodeHash32(note.Content)
+		legacy := util.EncodeHash32Codepoint(note.Content)
+		if legacy == canonical || se.Hash != legacy || canonical != le.Hash {
+			continue
+		}
+		if persist {
+			if realigner, ok := any(s.noteSvc).(noteLegacyHashRealigner); ok {
+				aligned, rerr := realigner.RealignLegacyContentHash(ctx, m.UID, m.VaultName, se.Path, pathHash, legacy, canonical)
+				if rerr != nil {
+					s.logger.Warn("native directory: realign legacy note hash failed",
+						zap.Uint64("mappingId", m.ID), zap.String("path", p), zap.Error(rerr))
+					continue
+				}
+				if !aligned {
+					continue
+				}
+			}
+			realignedPaths[p] = true
+		}
+		se.Hash = canonical
+	}
+	if !persist || len(realignedPaths) == 0 {
+		return
+	}
+	conflicts, err := s.repo.ListConflicts(ctx, m.ID, domain.NativeDirConflictStatePending)
+	if err != nil {
+		s.logger.Warn("native directory: list conflicts for legacy hash cleanup failed",
+			zap.Uint64("mappingId", m.ID), zap.Error(err))
+		return
+	}
+	for _, c := range conflicts {
+		if c != nil && c.Kind == domain.NativeDirKindNote && realignedPaths[c.Path] {
+			if derr := s.repo.DeleteConflict(ctx, c.ID); derr != nil {
+				s.logger.Warn("native directory: delete false legacy hash conflict failed",
+					zap.Uint64("mappingId", m.ID), zap.Uint64("conflictId", c.ID), zap.Error(derr))
+			}
+		}
+	}
+}
+
 // previewScan computes the diff without touching disk or the database.
 // previewScan 计算差异，不写磁盘、不改数据库。
 func (s *nativeDirService) previewScan(ctx context.Context, m *domain.NativeDirMapping) (*dto.NativeDirectoryScanPreview, error) {
@@ -810,6 +888,7 @@ func (s *nativeDirService) previewScan(ctx context.Context, m *domain.NativeDirM
 	if err != nil {
 		return nil, err
 	}
+	s.realignLegacyNoteHashes(ctx, m, server, local, false)
 	items, err := s.loadItems(ctx, m.ID)
 	if err != nil {
 		return nil, err
@@ -902,6 +981,7 @@ func (s *nativeDirService) adopt(ctx context.Context, m *domain.NativeDirMapping
 	if err != nil {
 		return nil, err
 	}
+	s.realignLegacyNoteHashes(ctx, m, server, local, true)
 	items, err := s.loadItems(ctx, m.ID)
 	if err != nil {
 		return nil, err

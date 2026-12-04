@@ -23,6 +23,25 @@ func TestHashConsistency(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("CodepointVsUTF16", func(t *testing.T) {
+		for _, bmp := range []string{"Hello", "你好世界\n第二行"} {
+			if HasNonBMPRune(bmp) {
+				t.Fatalf("HasNonBMPRune(%q) = true, want false", bmp)
+			}
+			if got, cp := EncodeHash32(bmp), EncodeHash32Codepoint(bmp); got != cp {
+				t.Fatalf("BMP hashes differ for %q: utf16=%s codepoint=%s", bmp, got, cp)
+			}
+		}
+		for _, emoji := range []string{"hello 🚀", "测试 🎉 文本"} {
+			if !HasNonBMPRune(emoji) {
+				t.Fatalf("HasNonBMPRune(%q) = false, want true", emoji)
+			}
+			if got, cp := EncodeHash32(emoji), EncodeHash32Codepoint(emoji); got == cp {
+				t.Fatalf("non-BMP hashes unexpectedly equal for %q: %s", emoji, got)
+			}
+		}
+	})
 }
 
 func TestHashBytesConsistency(t *testing.T) {

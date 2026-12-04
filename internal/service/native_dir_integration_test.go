@@ -68,6 +68,7 @@ type nativeDirIntegrationEnv struct {
 	svc        service.NativeDirectoryService
 	bcast      *testBroadcaster
 	repo       domain.NativeDirRepository
+	noteRepo   domain.NoteRepository
 }
 
 func newNativeDirIntegrationEnv(t *testing.T) *nativeDirIntegrationEnv {
@@ -145,6 +146,7 @@ func newNativeDirIntegrationEnv(t *testing.T) *nativeDirIntegrationEnv {
 		settingSvc: settingSvc,
 		bcast:      &testBroadcaster{},
 		repo:       nativeDirRepo,
+		noteRepo:   noteRepo,
 	}
 
 	vault, err := vaultSvc.GetOrCreate(context.Background(), 1, "Main")
@@ -516,4 +518,182 @@ func TestNativeDirSettingEmptyPathHashRegression(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join(mirrorDir, ".obsidian", "app.json"))
 	require.NoError(t, err)
 	assert.Equal(t, "{\"strictLineBreaks\":true}\n", string(raw))
+}
+
+func TestNativeDirLegacyCodepointNoteHashRealignAndAutoHeal(t *testing.T) {
+	env := newNativeDirIntegrationEnv(t)
+	ctx := context.Background()
+
+	// 1. Seed a note holding an old FastNodeSync-CLI 0.1.0 codepoint hash in SQLite directly.
+	emojiBody := "# Legacy CLI Emoji 🚀\nBody with emoji 🎉 and 中文\n"
+	canonical := util.EncodeHash32(emojiBody)
+	legacy := util.EncodeHash32Codepoint(emojiBody)
+	require.NotEqual(t, canonical, legacy)
+
+	legacyNote, err := env.noteRepo.Create(ctx, &domain.Note{
+		VaultID:     env.vault.ID,
+		Action:      domain.NoteActionCreate,
+		Path:        "legacy-emoji.md",
+		PathHash:    util.EncodeHash32("legacy-emoji.md"),
+		Content:     emojiBody,
+		ContentHash: legacy,
+		Size:        int64(len(emojiBody)),
+		Ctime:       1000,
+		Mtime:       1000,
+	}, 1)
+	require.NoError(t, err)
+	origUpdatedTS := legacyNote.UpdatedTimestamp
+	origRevision := legacyNote.Revision
+
+	// Also verify incoming ModifyOrCreate canonicalizes legacy codepoint hash automatically.
+	emojiUploadBody := "Incoming upload 🧩\n"
+	_, uploaded, err := env.noteSvc.ModifyOrCreate(ctx, 1, &dto.NoteModifyOrCreateRequest{
+		Vault:       env.vault.Name,
+		Path:        "uploaded-emoji.md",
+		PathHash:    util.EncodeHash32("uploaded-emoji.md"),
+		Content:     emojiUploadBody,
+		ContentHash: util.EncodeHash32Codepoint(emojiUploadBody),
+		Ctime:       1000,
+		Mtime:       1000,
+	}, false)
+	require.NoError(t, err)
+	assert.Equal(t, util.EncodeHash32(emojiUploadBody), uploaded.ContentHash)
+
+	// 2. Empty directory materialize: must produce zero false conflicts and realign DB hash cleanly.
+	freshDir := filepath.Join(env.root, "fresh-emoji-mirror")
+	require.NoError(t, os.MkdirAll(freshDir, 0o755))
+	m1, err := env.svc.CreateMapping(ctx, &dto.NativeDirectoryMappingRequest{
+		Name:            "Fresh Emoji",
+		UID:             1,
+		VaultID:         env.vault.ID,
+		Path:            freshDir,
+		Mode:            domain.NativeDirModeBidirectional,
+		IncludeNotes:    util.Ptr(true),
+		IncludeFiles:    util.Ptr(true),
+		IncludeFolders:  util.Ptr(true),
+		IncludeSettings: util.Ptr(false),
+		Enabled:         util.Ptr(false),
+	})
+	require.NoError(t, err)
+	_, err = env.svc.Action(ctx, m1.ID, service.NativeDirectoryActionAdopt)
+	require.NoError(t, err)
+	_, err = env.svc.Action(ctx, m1.ID, service.NativeDirectoryActionEnable)
+	require.NoError(t, err)
+	v1 := env.waitIdle(t, m1.ID)
+	assert.Equal(t, int64(0), v1.ConflictCount)
+
+	diskBytes, err := os.ReadFile(filepath.Join(freshDir, "legacy-emoji.md"))
+	require.NoError(t, err)
+	assert.Equal(t, emojiBody, string(diskBytes))
+
+	item1, err := env.repo.GetItem(ctx, m1.ID, "legacy-emoji.md")
+	require.NoError(t, err)
+	assert.Equal(t, domain.NativeDirItemStateSynced, item1.State)
+	assert.Equal(t, canonical, item1.BaseHash)
+
+	realignedRow, err := env.noteRepo.GetByID(ctx, legacyNote.ID, 1)
+	require.NoError(t, err)
+	assert.Equal(t, canonical, realignedRow.ContentHash)
+	assert.Equal(t, origUpdatedTS, realignedRow.UpdatedTimestamp)
+	assert.Equal(t, origRevision, realignedRow.Revision)
+
+	// 3. Read-only previewScan vs self-healing reconcile for an existing pending false conflict
+	//    alongside a REAL content conflict.
+	healBody := "# Pending False Conflict 🌟\n"
+	healCanonical := util.EncodeHash32(healBody)
+	healLegacy := util.EncodeHash32Codepoint(healBody)
+	require.NotEqual(t, healCanonical, healLegacy)
+	healNote, err := env.noteRepo.Create(ctx, &domain.Note{
+		VaultID:     env.vault.ID,
+		Action:      domain.NoteActionCreate,
+		Path:        "false-conflict.md",
+		PathHash:    util.EncodeHash32("false-conflict.md"),
+		Content:     healBody,
+		ContentHash: healLegacy,
+		Size:        int64(len(healBody)),
+		Ctime:       1000,
+		Mtime:       1000,
+	}, 1)
+	require.NoError(t, err)
+
+	_, _, err = env.noteSvc.ModifyOrCreate(ctx, 1, &dto.NoteModifyOrCreateRequest{
+		Vault:       env.vault.Name,
+		Path:        "real-conflict.md",
+		PathHash:    util.EncodeHash32("real-conflict.md"),
+		Content:     "server version\n",
+		ContentHash: util.EncodeHash32("server version\n"),
+		Ctime:       1000,
+		Mtime:       1000,
+	}, false)
+	require.NoError(t, err)
+
+	healDir := filepath.Join(env.root, "heal-mirror")
+	require.NoError(t, os.MkdirAll(healDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(healDir, "legacy-emoji.md"), []byte(emojiBody), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(healDir, "uploaded-emoji.md"), []byte(emojiUploadBody), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(healDir, "false-conflict.md"), []byte(healBody), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(healDir, "real-conflict.md"), []byte("local version\n"), 0o644))
+
+	m2, err := env.svc.CreateMapping(ctx, &dto.NativeDirectoryMappingRequest{
+		Name:            "Heal Mirror",
+		UID:             1,
+		VaultID:         env.vault.ID,
+		Path:            healDir,
+		Mode:            domain.NativeDirModeBidirectional,
+		IncludeNotes:    util.Ptr(true),
+		IncludeFiles:    util.Ptr(true),
+		IncludeFolders:  util.Ptr(true),
+		IncludeSettings: util.Ptr(false),
+		Enabled:         util.Ptr(false),
+	})
+	require.NoError(t, err)
+
+	// previewScan must recognize false-conflict.md as in_sync without mutating DB content_hash.
+	scanRes, err := env.svc.Action(ctx, m2.ID, service.NativeDirectoryActionScan)
+	require.NoError(t, err)
+	require.NotNil(t, scanRes.Preview)
+	assert.Equal(t, 3, scanRes.Preview.MatchedCount)
+	assert.Equal(t, 1, scanRes.Preview.ConflictCount)
+	stillLegacy, err := env.noteRepo.GetByID(ctx, healNote.ID, 1)
+	require.NoError(t, err)
+	assert.Equal(t, healLegacy, stillLegacy.ContentHash, "previewScan must stay read-only")
+
+	// Simulate an already-recorded pending false conflict before running reconcile.
+	require.NoError(t, env.repo.CreateConflict(ctx, &domain.NativeDirConflict{
+		MappingID:  m2.ID,
+		Path:       "false-conflict.md",
+		Kind:       domain.NativeDirKindNote,
+		Reason:     dto.SyncConflictReasonNoBaseline,
+		LocalHash:  healCanonical,
+		ServerHash: healLegacy,
+		State:      domain.NativeDirConflictStatePending,
+	}))
+	require.NoError(t, env.repo.UpsertItem(ctx, &domain.NativeDirItem{
+		MappingID: m2.ID,
+		Path:      "false-conflict.md",
+		Kind:      domain.NativeDirKindNote,
+		State:     domain.NativeDirItemStateConflict,
+		BaseHash:  "",
+	}))
+
+	_, err = env.svc.Action(ctx, m2.ID, service.NativeDirectoryActionAdopt)
+	require.NoError(t, err)
+	_, err = env.svc.Action(ctx, m2.ID, service.NativeDirectoryActionEnable)
+	require.NoError(t, err)
+	v2 := env.waitIdle(t, m2.ID)
+	assert.Equal(t, int64(1), v2.ConflictCount, "only real-conflict.md should remain")
+
+	conflicts2, err := env.svc.Conflicts(ctx, m2.ID)
+	require.NoError(t, err)
+	require.Len(t, conflicts2, 1)
+	assert.Equal(t, "real-conflict.md", conflicts2[0].Path)
+
+	healedItem, err := env.repo.GetItem(ctx, m2.ID, "false-conflict.md")
+	require.NoError(t, err)
+	assert.Equal(t, domain.NativeDirItemStateSynced, healedItem.State)
+	assert.Equal(t, healCanonical, healedItem.BaseHash)
+
+	healedNote, err := env.noteRepo.GetByID(ctx, healNote.ID, 1)
+	require.NoError(t, err)
+	assert.Equal(t, healCanonical, healedNote.ContentHash)
 }

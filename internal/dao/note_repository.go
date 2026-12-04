@@ -579,6 +579,32 @@ func (r *noteRepository) UpdateMtime(ctx context.Context, mtime int64, id, uid i
 	})
 }
 
+// UpdateContentHashIfCurrent rewrites content_hash only while the row still carries
+// expectedHash (CAS). It deliberately leaves updated_timestamp and revision untouched so
+// realigning a legacy hash scheme does not push unchanged notes to other clients.
+// UpdateContentHashIfCurrent 仅在行内 content_hash 仍等于 expectedHash 时就地改写（CAS），
+// 且刻意不刷新 updated_timestamp 与 revision，避免仅校正历史哈希口径把未改笔记推给其它端。
+func (r *noteRepository) UpdateContentHashIfCurrent(ctx context.Context, id, uid int64, expectedHash, newHash string) (bool, error) {
+	var affected int64
+	err := r.dao.ExecuteWrite(ctx, uid, r, func(db *gorm.DB) error {
+		u := r.note(uid).Note
+
+		res, err := u.WithContext(ctx).Where(
+			u.ID.Eq(id),
+			u.ContentHash.Eq(expectedHash),
+		).UpdateSimple(
+			u.ContentHash.Value(newHash),
+			u.UpdatedAt.Value(timex.Now()),
+		)
+		if err != nil {
+			return err
+		}
+		affected = res.RowsAffected
+		return nil
+	})
+	return affected > 0, err
+}
+
 // UpdateActionMtime updates note modification time
 // UpdateActionMtime 更新笔记修改时间
 func (r *noteRepository) UpdateActionMtime(ctx context.Context, action domain.NoteAction, mtime int64, id, uid int64) error {

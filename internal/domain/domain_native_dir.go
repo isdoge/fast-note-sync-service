@@ -193,5 +193,6 @@ type NativeDirRepository interface {
 	ListPendingConflictPaths(ctx context.Context, mappingID uint64) (map[string]bool, error)
 	CountPendingConflicts(ctx context.Context, mappingID uint64) (int64, error)
 	UpdateConflict(ctx context.Context, c *NativeDirConflict) error
+	DeleteConflict(ctx context.Context, id uint64) error
 	DeleteConflicts(ctx context.Context, mappingID uint64) error
 }
