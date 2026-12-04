@@ -122,3 +122,55 @@ func TestNativeDirRepository_UpdateMappingPersistsInitialized(t *testing.T) {
 	assert.True(t, afterRestart.Initialized, "initialized must survive a restart")
 	assert.Equal(t, domain.NativeDirStatusPaused, afterRestart.Status)
 }
+
+func TestNativeDirRepository_CountSyncedItemsByKind(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "db.sqlite3")
+	dbCfg := &config.DatabaseConfig{
+		Type:             "sqlite",
+		Path:             dbPath,
+		EnableWriteQueue: util.Ptr(false),
+	}
+	db, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		if sqlDB, closeErr := db.DB(); closeErr == nil {
+			_ = sqlDB.Close()
+		}
+	})
+
+	repo := NewNativeDirRepository(New(db, context.Background(),
+		WithConfig(dbCfg),
+		WithUserDatabaseConfig(dbCfg),
+		WithLogger(zap.NewNop()),
+	))
+	ctx := context.Background()
+
+	seed := []*domain.NativeDirItem{
+		{MappingID: 1, Path: "a.md", PathHash: "h1", Kind: domain.NativeDirKindNote, State: domain.NativeDirItemStateSynced},
+		{MappingID: 1, Path: "b.md", PathHash: "h2", Kind: domain.NativeDirKindNote, State: domain.NativeDirItemStateSynced},
+		{MappingID: 1, Path: "img.png", PathHash: "h3", Kind: domain.NativeDirKindFile, State: domain.NativeDirItemStateSynced},
+		{MappingID: 1, Path: "dir", PathHash: "h4", Kind: domain.NativeDirKindFolder, State: domain.NativeDirItemStateSynced},
+		{MappingID: 1, Path: ".obsidian/app.json", PathHash: "h5", Kind: domain.NativeDirKindSetting, State: domain.NativeDirItemStateSynced},
+		// Non-synced states must be excluded.
+		{MappingID: 1, Path: "c.md", PathHash: "h6", Kind: domain.NativeDirKindNote, State: domain.NativeDirItemStateServerOnly},
+		{MappingID: 1, Path: "d.md", PathHash: "h7", Kind: domain.NativeDirKindNote, State: domain.NativeDirItemStateLocalOnly},
+		{MappingID: 1, Path: "e.md", PathHash: "h8", Kind: domain.NativeDirKindNote, State: domain.NativeDirItemStateConflict},
+		// Other mapping IDs must be isolated.
+		{MappingID: 2, Path: "other.md", PathHash: "h9", Kind: domain.NativeDirKindNote, State: domain.NativeDirItemStateSynced},
+	}
+	for _, it := range seed {
+		require.NoError(t, repo.UpsertItem(ctx, it))
+	}
+
+	got1, err := repo.CountSyncedItemsByKind(ctx, 1)
+	require.NoError(t, err)
+	assert.Equal(t, &domain.NativeDirSyncedCounts{Notes: 2, Files: 1, Folders: 1, Settings: 1}, got1)
+
+	got2, err := repo.CountSyncedItemsByKind(ctx, 2)
+	require.NoError(t, err)
+	assert.Equal(t, &domain.NativeDirSyncedCounts{Notes: 1}, got2)
+
+	got3, err := repo.CountSyncedItemsByKind(ctx, 999)
+	require.NoError(t, err)
+	assert.Equal(t, &domain.NativeDirSyncedCounts{}, got3)
+}

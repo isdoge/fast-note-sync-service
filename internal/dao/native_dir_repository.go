@@ -366,6 +366,37 @@ func (r *nativeDirRepository) DeleteItems(ctx context.Context, mappingID uint64)
 	})
 }
 
+func (r *nativeDirRepository) CountSyncedItemsByKind(ctx context.Context, mappingID uint64) (*domain.NativeDirSyncedCounts, error) {
+	out := &domain.NativeDirSyncedCounts{}
+	err := r.read(ctx, func(db *gorm.DB) error {
+		var rows []struct {
+			Kind  string
+			Count int64
+		}
+		if err := db.Model(&model.NativeDirItem{}).
+			Select("kind, COUNT(*) AS count").
+			Where("mapping_id = ? AND state = ?", mappingID, domain.NativeDirItemStateSynced).
+			Group("kind").
+			Scan(&rows).Error; err != nil {
+			return err
+		}
+		for _, row := range rows {
+			switch row.Kind {
+			case domain.NativeDirKindNote:
+				out.Notes = row.Count
+			case domain.NativeDirKindFile:
+				out.Files = row.Count
+			case domain.NativeDirKindFolder:
+				out.Folders = row.Count
+			case domain.NativeDirKindSetting:
+				out.Settings = row.Count
+			}
+		}
+		return nil
+	})
+	return out, err
+}
+
 // ---------------- tasks ----------------
 
 func (r *nativeDirRepository) CreateTask(ctx context.Context, task *domain.NativeDirTask) error {

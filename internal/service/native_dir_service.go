@@ -489,30 +489,39 @@ func (s *nativeDirService) toView(ctx context.Context, m *domain.NativeDirMappin
 	pending, _ := s.repo.CountPendingTasks(ctx, m.ID)
 	failed, _ := s.repo.CountFailedTasks(ctx, m.ID)
 	conflicts, _ := s.repo.CountPendingConflicts(ctx, m.ID)
+	synced, _ := s.repo.CountSyncedItemsByKind(ctx, m.ID)
+	if synced == nil {
+		synced = &domain.NativeDirSyncedCounts{}
+	}
 	return &dto.NativeDirectoryMappingView{
-		ID:              m.ID,
-		Name:            m.Name,
-		UID:             m.UID,
-		VaultID:         m.VaultID,
-		VaultName:       m.VaultName,
-		Root:            m.RootPath,
-		RelativePath:    m.RelativePath,
-		Path:            m.Path,
-		Mode:            m.Mode,
-		IncludeNotes:    m.IncludeNotes,
-		IncludeFiles:    m.IncludeFiles,
-		IncludeFolders:  m.IncludeFolders,
-		IncludeSettings: m.IncludeSettings,
-		ExcludePatterns: append([]string{}, m.ExcludePatterns...),
-		Enabled:         m.Enabled,
-		Initialized:     m.Initialized,
-		Status:          m.Status,
-		LastScanAt:      m.LastScanAt,
-		LastSyncAt:      m.LastSyncAt,
-		PendingCount:    pending,
-		FailedCount:     failed,
-		ConflictCount:   conflicts,
-		LastError:       m.LastError,
+		ID:                    m.ID,
+		Name:                  m.Name,
+		UID:                   m.UID,
+		VaultID:               m.VaultID,
+		VaultName:             m.VaultName,
+		Root:                  m.RootPath,
+		RelativePath:          m.RelativePath,
+		Path:                  m.Path,
+		Mode:                  m.Mode,
+		IncludeNotes:          m.IncludeNotes,
+		IncludeFiles:          m.IncludeFiles,
+		IncludeFolders:        m.IncludeFolders,
+		IncludeSettings:       m.IncludeSettings,
+		ExcludePatterns:       append([]string{}, m.ExcludePatterns...),
+		Enabled:               m.Enabled,
+		Initialized:           m.Initialized,
+		Status:                m.Status,
+		LastScanAt:            m.LastScanAt,
+		LastSyncAt:            m.LastSyncAt,
+		SyncedFileCount:       synced.Notes + synced.Files + synced.Settings,
+		SyncedNoteCount:       synced.Notes,
+		SyncedAttachmentCount: synced.Files,
+		SyncedFolderCount:     synced.Folders,
+		SyncedSettingCount:    synced.Settings,
+		PendingCount:          pending,
+		FailedCount:           failed,
+		ConflictCount:         conflicts,
+		LastError:             m.LastError,
 	}
 }
 

@@ -262,6 +262,7 @@ func TestNativeDirIntegration_AdoptSyncHookAndDeletes(t *testing.T) {
 	adoptRes, err := env.svc.Action(ctx, created.ID, service.NativeDirectoryActionAdopt)
 	require.NoError(t, err)
 	assert.True(t, adoptRes.Mapping.Initialized)
+	assert.Equal(t, int64(0), adoptRes.Mapping.SyncedFileCount)
 	_, err = os.Stat(filepath.Join(mirrorDir, ".fns-native-dir", "marker.json"))
 	require.NoError(t, err)
 
@@ -279,6 +280,11 @@ func TestNativeDirIntegration_AdoptSyncHookAndDeletes(t *testing.T) {
 	view := env.waitIdle(t, created.ID)
 	assert.Equal(t, domain.NativeDirStatusIdle, view.Status)
 	assert.Equal(t, int64(0), view.ConflictCount, "lastError=%s", view.LastError)
+	assert.Equal(t, int64(7), view.SyncedNoteCount)
+	assert.Equal(t, int64(1), view.SyncedAttachmentCount)
+	assert.Equal(t, int64(1), view.SyncedSettingCount)
+	assert.GreaterOrEqual(t, view.SyncedFolderCount, int64(1))
+	assert.Equal(t, view.SyncedNoteCount+view.SyncedAttachmentCount+view.SyncedSettingCount, view.SyncedFileCount)
 
 	gotNote, err := os.ReadFile(filepath.Join(mirrorDir, "笔记/你好.md"))
 	require.NoError(t, err)

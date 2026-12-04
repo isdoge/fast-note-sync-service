@@ -158,6 +158,15 @@ type NativeDirConflict struct {
 	UpdatedAt      time.Time
 }
 
+// NativeDirSyncedCounts holds synced baseline item counts broken down by kind.
+// NativeDirSyncedCounts 按资源类型保存已同步基线条目计数。
+type NativeDirSyncedCounts struct {
+	Notes    int64
+	Files    int64
+	Folders  int64
+	Settings int64
+}
+
 // NativeDirRepository persists native-directory mappings, baselines, tasks and
 // conflicts. All rows live in the main database because mappings are
 // platform-level admin objects addressing potentially any user's vault.
@@ -176,6 +185,7 @@ type NativeDirRepository interface {
 	UpsertItem(ctx context.Context, item *NativeDirItem) error
 	DeleteItem(ctx context.Context, mappingID uint64, path string) error
 	DeleteItems(ctx context.Context, mappingID uint64) error
+	CountSyncedItemsByKind(ctx context.Context, mappingID uint64) (*NativeDirSyncedCounts, error)
 
 	CreateTask(ctx context.Context, task *NativeDirTask) error
 	UpdateTask(ctx context.Context, task *NativeDirTask) error

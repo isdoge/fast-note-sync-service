@@ -78,7 +78,7 @@ native-directory:
 
 创建/修改字段：`name`、`uid`、`vaultId`、`mode`（`readonly`/`bidirectional`）、`root`+`relativePath` 或 `path`、`includeNotes`、`includeAttachments`、`includeFolders`、`includeSettings`、`excludePatterns`、`enabled`。`includeNotes`/`includeAttachments`/`includeFolders` 缺省为 true，`includeSettings` 缺省为 false。
 
-映射视图包含 `initialized`、`status`、`lastScanAt`、`lastSyncAt`、`pendingCount`、`failedCount`、`conflictCount`、`lastError`。
+映射视图包含 `initialized`、`status`、`lastScanAt`、`lastSyncAt`、`syncedFileCount`、`syncedNoteCount`、`syncedAttachmentCount`、`syncedFolderCount`、`syncedSettingCount`、`pendingCount`、`failedCount`、`conflictCount`、`lastError`。
 
 `actions` 的响应固定为 `{action, mapping, preview?}`：`preview` 在 `scan`/`adopt` 时返回；冲突处理后已解决（`resolved`）的冲突重复提交会被拒绝。
 

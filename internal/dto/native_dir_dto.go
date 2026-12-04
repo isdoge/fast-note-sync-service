@@ -67,9 +67,14 @@ type NativeDirectoryMappingView struct {
 	Enabled         bool     `json:"enabled"`
 	Initialized     bool     `json:"initialized"`
 	Status          string   `json:"status"`
-	LastScanAt      int64    `json:"lastScanAt,omitempty"`
-	LastSyncAt      int64    `json:"lastSyncAt,omitempty"`
-	PendingCount    int64    `json:"pendingCount"`
+	LastScanAt            int64    `json:"lastScanAt,omitempty"`
+	LastSyncAt            int64    `json:"lastSyncAt,omitempty"`
+	SyncedFileCount       int64    `json:"syncedFileCount"`
+	SyncedNoteCount       int64    `json:"syncedNoteCount"`
+	SyncedAttachmentCount int64    `json:"syncedAttachmentCount"`
+	SyncedFolderCount     int64    `json:"syncedFolderCount"`
+	SyncedSettingCount    int64    `json:"syncedSettingCount"`
+	PendingCount          int64    `json:"pendingCount"`
 	FailedCount     int64    `json:"failedCount"`
 	ConflictCount   int64    `json:"conflictCount"`
 	LastError       string   `json:"lastError"`

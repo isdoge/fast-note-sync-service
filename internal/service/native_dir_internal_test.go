@@ -40,6 +40,10 @@ func (r *nativeDirStubRepo) UpdateMapping(_ context.Context, m *domain.NativeDir
 	return nil
 }
 
+func (r *nativeDirStubRepo) CountSyncedItemsByKind(context.Context, uint64) (*domain.NativeDirSyncedCounts, error) {
+	return &domain.NativeDirSyncedCounts{}, nil
+}
+
 func newNativeDirTestService(repo domain.NativeDirRepository) *nativeDirService {
 	cfg := appconfig.NativeDirectoryConfig{
 		MaxDeletionsPerCycle: 50,
