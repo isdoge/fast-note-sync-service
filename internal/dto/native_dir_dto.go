@@ -50,34 +50,35 @@ type NativeDirectoryOverview struct {
 // NativeDirectoryMappingView is the admin-facing mapping record with live counters.
 // NativeDirectoryMappingView 是带实时计数的管理端映射记录。
 type NativeDirectoryMappingView struct {
-	ID              uint64   `json:"id"`
-	Name            string   `json:"name"`
-	UID             int64    `json:"uid"`
-	VaultID         int64    `json:"vaultId"`
-	VaultName       string   `json:"vaultName"`
-	Root            string   `json:"root"`
-	RelativePath    string   `json:"relativePath"`
-	Path            string   `json:"path"`
-	Mode            string   `json:"mode"`
-	IncludeNotes    bool     `json:"includeNotes"`
-	IncludeFiles    bool     `json:"includeAttachments"`
-	IncludeFolders  bool     `json:"includeFolders"`
-	IncludeSettings bool     `json:"includeSettings"`
-	ExcludePatterns []string `json:"excludePatterns"`
-	Enabled         bool     `json:"enabled"`
-	Initialized     bool     `json:"initialized"`
-	Status          string   `json:"status"`
+	ID                    uint64   `json:"id"`
+	Name                  string   `json:"name"`
+	UID                   int64    `json:"uid"`
+	VaultID               int64    `json:"vaultId"`
+	VaultName             string   `json:"vaultName"`
+	Root                  string   `json:"root"`
+	RelativePath          string   `json:"relativePath"`
+	Path                  string   `json:"path"`
+	Mode                  string   `json:"mode"`
+	IncludeNotes          bool     `json:"includeNotes"`
+	IncludeFiles          bool     `json:"includeAttachments"`
+	IncludeFolders        bool     `json:"includeFolders"`
+	IncludeSettings       bool     `json:"includeSettings"`
+	ExcludePatterns       []string `json:"excludePatterns"`
+	Enabled               bool     `json:"enabled"`
+	Initialized           bool     `json:"initialized"`
+	Status                string   `json:"status"`
 	LastScanAt            int64    `json:"lastScanAt,omitempty"`
 	LastSyncAt            int64    `json:"lastSyncAt,omitempty"`
+	SyncedCountsAvailable bool     `json:"syncedCountsAvailable"`
 	SyncedFileCount       int64    `json:"syncedFileCount"`
 	SyncedNoteCount       int64    `json:"syncedNoteCount"`
 	SyncedAttachmentCount int64    `json:"syncedAttachmentCount"`
 	SyncedFolderCount     int64    `json:"syncedFolderCount"`
 	SyncedSettingCount    int64    `json:"syncedSettingCount"`
 	PendingCount          int64    `json:"pendingCount"`
-	FailedCount     int64    `json:"failedCount"`
-	ConflictCount   int64    `json:"conflictCount"`
-	LastError       string   `json:"lastError"`
+	FailedCount           int64    `json:"failedCount"`
+	ConflictCount         int64    `json:"conflictCount"`
+	LastError             string   `json:"lastError"`
 }
 
 // NativeDirectoryScanEntry is one preview row.

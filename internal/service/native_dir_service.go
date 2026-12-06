@@ -489,8 +489,14 @@ func (s *nativeDirService) toView(ctx context.Context, m *domain.NativeDirMappin
 	pending, _ := s.repo.CountPendingTasks(ctx, m.ID)
 	failed, _ := s.repo.CountFailedTasks(ctx, m.ID)
 	conflicts, _ := s.repo.CountPendingConflicts(ctx, m.ID)
-	synced, _ := s.repo.CountSyncedItemsByKind(ctx, m.ID)
-	if synced == nil {
+	synced, syncedErr := s.repo.CountSyncedItemsByKind(ctx, m.ID)
+	// Counters are only meaningful when the query completed successfully. On
+	// failure return zeroed placeholders plus syncedCountsAvailable=false so
+	// clients can hide the numbers instead of showing a partial baseline.
+	// 仅当查询成功且返回非空计数时才视为可用；失败时空计数并置
+	// syncedCountsAvailable=false，客户端据此隐藏计数。
+	syncedAvailable := syncedErr == nil && synced != nil
+	if !syncedAvailable {
 		synced = &domain.NativeDirSyncedCounts{}
 	}
 	return &dto.NativeDirectoryMappingView{
@@ -513,6 +519,7 @@ func (s *nativeDirService) toView(ctx context.Context, m *domain.NativeDirMappin
 		Status:                m.Status,
 		LastScanAt:            m.LastScanAt,
 		LastSyncAt:            m.LastSyncAt,
+		SyncedCountsAvailable: syncedAvailable,
 		SyncedFileCount:       synced.Notes + synced.Files + synced.Settings,
 		SyncedNoteCount:       synced.Notes,
 		SyncedAttachmentCount: synced.Files,

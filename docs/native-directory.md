@@ -78,7 +78,9 @@ native-directory:
 
 创建/修改字段：`name`、`uid`、`vaultId`、`mode`（`readonly`/`bidirectional`）、`root`+`relativePath` 或 `path`、`includeNotes`、`includeAttachments`、`includeFolders`、`includeSettings`、`excludePatterns`、`enabled`。`includeNotes`/`includeAttachments`/`includeFolders` 缺省为 true，`includeSettings` 缺省为 false。
 
-映射视图包含 `initialized`、`status`、`lastScanAt`、`lastSyncAt`、`syncedFileCount`、`syncedNoteCount`、`syncedAttachmentCount`、`syncedFolderCount`、`syncedSettingCount`、`pendingCount`、`failedCount`、`conflictCount`、`lastError`。
+映射视图包含 `initialized`、`status`、`lastScanAt`、`lastSyncAt`、`syncedCountsAvailable`、`syncedFileCount`、`syncedNoteCount`、`syncedAttachmentCount`、`syncedFolderCount`、`syncedSettingCount`、`pendingCount`、`failedCount`、`conflictCount`、`lastError`。
+
+`syncedCountsAvailable` 仅在成功读取到已同步基线计数时为 `true`；为 `false` 时上述计数均为占位零值，客户端应隐藏计数而不是展示。计数数字代表已确认的同步基线（服务端与目录两侧一致并已建立基线），不代表正在待处理或存在冲突的条目。
 
 `actions` 的响应固定为 `{action, mapping, preview?}`：`preview` 在 `scan`/`adopt` 时返回；冲突处理后已解决（`resolved`）的冲突重复提交会被拒绝。
 
@@ -110,8 +112,8 @@ fns-server native-dir --server ... file put --vault notes --path attachments/a.p
 ## 从旧版 FastNodeSync-CLI 迁移与处置引导
 
 1. **先停旧客户端**：停止或暂停正在同步同一目录的旧版 Python `FastNodeSync-CLI` 进程/容器/定时任务，避免迁移期间并发写入。
-2. **配置允许根并建只读映射**：在服务端 `config.yaml` 的 `native-directory.allowed-roots` 添加父目录，开启全局开关并在 WebGUI「系统设置 → 扩展 → 本地目录」新建映射（可在页面「迁移与处置引导」中查看候选目录、粘贴旧版 `config.yaml` 本地解析预填，或用 API 创建；建议先选 `readonly`，原目录文件无需清空）。
-3. **扫描与接管**：先执行 `scan` 查看预检清单，确认无误后执行 `adopt` 建立基线并生成 `.fns-native-dir/marker.json`；存在内容差异的文件会进入「冲突」由人工选择 `keep_server` / `keep_local` / `keep_both` / `skip`，不会按 `mtime` 盲目覆盖。
+2. **配置允许根并建只读映射**：在服务端 `config.yaml` 的 `native-directory.allowed-roots` 添加父目录，开启全局开关并在 WebGUI「系统设置 → 扩展 → 本地目录 / CLI」新建映射（可在页面「迁移与处置引导」中查看候选目录、粘贴旧版 `config.yaml` 本地解析预填，或用 API 创建；建议先选 `readonly`，原目录文件无需清空）。
+3. **扫描预览与初始化目录**：先点「扫描预览」（`scan`）查看清单，确认后点「初始化目录」（`adopt`） 建立基线并生成 `.fns-native-dir/marker.json`；存在内容差异的文件会进入「冲突」由人工选择 `keep_server` / `keep_local` / `keep_both` / `skip`，不会按 `mtime` 盲目覆盖。
 4. **切为正式运行并清理旧服务**：`enable` 后观察 1–2 个同步周期正常，再按需将映射改为 `bidirectional` 并改用 `fns native-dir note/file` 执行脚本读写（页面底部「命令行与本地智能体调用速查」可按当前地址与映射自动预填命令并一键复制给智能体）；随后卸载/禁用旧 `FastNodeSync-CLI` 的 systemd 服务、Docker 容器或 cron 任务并吊销旧专用令牌。旧目录遗留的 `.fns_state.json` 已由内置同步自动忽略，可按需手动删除。
 
 ## 实现位置

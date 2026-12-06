@@ -22,9 +22,11 @@ import (
 // nativeDirStubRepo 只实现被测辅助函数会用到的方法。
 type nativeDirStubRepo struct {
 	domain.NativeDirRepository
-	mapping *domain.NativeDirMapping
-	pending map[string]bool
-	updated []*domain.NativeDirMapping
+	mapping      *domain.NativeDirMapping
+	pending      map[string]bool
+	updated      []*domain.NativeDirMapping
+	syncedCounts *domain.NativeDirSyncedCounts
+	syncedErr    error
 }
 
 func (r *nativeDirStubRepo) GetMapping(context.Context, uint64) (*domain.NativeDirMapping, error) {
@@ -41,7 +43,89 @@ func (r *nativeDirStubRepo) UpdateMapping(_ context.Context, m *domain.NativeDir
 }
 
 func (r *nativeDirStubRepo) CountSyncedItemsByKind(context.Context, uint64) (*domain.NativeDirSyncedCounts, error) {
-	return &domain.NativeDirSyncedCounts{}, nil
+	return r.syncedCounts, r.syncedErr
+}
+
+func (r *nativeDirStubRepo) CountPendingTasks(context.Context, uint64) (int64, error) {
+	return 0, nil
+}
+
+func (r *nativeDirStubRepo) CountFailedTasks(context.Context, uint64) (int64, error) {
+	return 0, nil
+}
+
+func (r *nativeDirStubRepo) CountPendingConflicts(context.Context, uint64) (int64, error) {
+	return 0, nil
+}
+
+func TestNativeDirToViewSyncedCountsAvailability(t *testing.T) {
+	mapping := &domain.NativeDirMapping{ID: 42, Name: "m"}
+
+	cases := []struct {
+		name           string
+		counts         *domain.NativeDirSyncedCounts
+		err            error
+		wantAvailable  bool
+		wantFile       int64
+		wantNote       int64
+		wantAttachment int64
+		wantFolder     int64
+		wantSetting    int64
+	}{
+		{
+			name:          "query failure hides counts",
+			counts:        &domain.NativeDirSyncedCounts{Notes: 5, Files: 3},
+			err:           errors.New("db down"),
+			wantAvailable: false,
+		},
+		{
+			name:          "nil counts without error hides counts",
+			counts:        nil,
+			wantAvailable: false,
+		},
+		{
+			name:          "real zero baseline is available",
+			counts:        &domain.NativeDirSyncedCounts{},
+			wantAvailable: true,
+		},
+		{
+			name:           "normal counts are available",
+			counts:         &domain.NativeDirSyncedCounts{Notes: 2, Files: 1, Folders: 3, Settings: 4},
+			wantAvailable:  true,
+			wantFile:       7,
+			wantNote:       2,
+			wantAttachment: 1,
+			wantFolder:     3,
+			wantSetting:    4,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &nativeDirStubRepo{mapping: mapping, syncedCounts: tc.counts, syncedErr: tc.err}
+			svc := newNativeDirTestService(repo)
+
+			view := svc.toView(context.Background(), mapping)
+			assert.Equal(t, tc.wantAvailable, view.SyncedCountsAvailable)
+			assert.Equal(t, tc.wantFile, view.SyncedFileCount)
+			assert.Equal(t, tc.wantNote, view.SyncedNoteCount)
+			assert.Equal(t, tc.wantAttachment, view.SyncedAttachmentCount)
+			assert.Equal(t, tc.wantFolder, view.SyncedFolderCount)
+			assert.Equal(t, tc.wantSetting, view.SyncedSettingCount)
+
+			raw, err := json.Marshal(view)
+			require.NoError(t, err)
+			var obj map[string]any
+			require.NoError(t, json.Unmarshal(raw, &obj))
+			assert.Equal(t, tc.wantAvailable, obj["syncedCountsAvailable"])
+			for _, legacy := range []string{
+				"syncedFileCount", "syncedNoteCount", "syncedAttachmentCount",
+				"syncedFolderCount", "syncedSettingCount",
+			} {
+				assert.Contains(t, obj, legacy, "legacy count field %s must stay present", legacy)
+			}
+		})
+	}
 }
 
 func newNativeDirTestService(repo domain.NativeDirRepository) *nativeDirService {
@@ -466,8 +550,8 @@ func TestNativeDirPlanFolderAndTypeMismatch(t *testing.T) {
 	plan2, err := svc.buildPlan(
 		context.Background(), m,
 		map[string]*nativeDirServerEntry{
-			"empty-gone":  {Kind: domain.NativeDirKindFolder, Path: "empty-gone", PathHash: "eg", ID: 2, Revision: "r1"},
-			"parent-kept": {Kind: domain.NativeDirKindFolder, Path: "parent-kept", PathHash: "pk", ID: 3, Revision: "r2"},
+			"empty-gone":           {Kind: domain.NativeDirKindFolder, Path: "empty-gone", PathHash: "eg", ID: 2, Revision: "r1"},
+			"parent-kept":          {Kind: domain.NativeDirKindFolder, Path: "parent-kept", PathHash: "pk", ID: 3, Revision: "r2"},
 			"parent-kept/child.md": {Kind: domain.NativeDirKindNote, Path: "parent-kept/child.md", Hash: "hc", ID: 4},
 		},
 		map[string]*nativeDirLocalEntry{
