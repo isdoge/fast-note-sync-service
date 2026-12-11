@@ -136,3 +136,6 @@ Business codes normally appear in an HTTP 200 response body and are not HTTP sta
 | 520 / 521 | cloudflared download failed / binary missing | Check GitHub connectivity or place the binary manually. |
 | 530 | Sync conflict | Legacy realtime sync conflicts create a conflict copy; rejected conditional writes create none—handle the returned conflict information. |
 | 531 | Stale revival ignored | Server already has a tombstone; refresh local state instead of re-uploading the identical old version. |
+| 532 | Resource content purged after retention period | Soft-delete retention elapsed and body content was purged, so it cannot be restored from trash. |
+| 540 / 541 | In-place upgrade blocked in container / Upgrade already in progress | For Docker deployments, update the image tag and recreate the container; wait for an active upgrade to finish. |
+| 550–556 | Native directory mapping missing, disabled, outside allowed roots, overlapping, in use, invalid action, or conflict missing | Check `native-directory.enabled` and `allowed-roots`, run `adopt` before enabling, or resolve pending conflicts / recreate the mapping. |

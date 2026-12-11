@@ -29,7 +29,7 @@ native-directory:
 1. **登记映射**：`POST /api/admin/native-directories`。只登记，不扫描、不写目录。
 2. **`scan`**：只读预检，返回将要执行的动作、冲突与截断标记（`truncated`），不改目标文件、不写标记、不改数据库。
 3. **`adopt`**：按预检结果建立初始基线（`initialized=true`）并写入目录标记 `.fns-native-dir/marker.json`；两侧内容不同或缺少基线的项记为冲突，**不覆盖本地文件内容或修改时间**。
-4. **`enable` / `resume` / `rescan`**：未接管的映射会被拒绝（`code=555`，提示先执行 `action=adopt`）。接管并 `enable` 后才会启动双向/只读对账、事件监听与周期同步。
+4. **`enable` / `resume` / `rescan`**：未初始化的映射会被拒绝（`code=555`，提示先执行 `action=adopt`）。初始化并 `enable` 后才会启动双向/只读对账、事件监听与周期同步。
 
 `disable` 只停止自动对账与监听，保留目录中的文件与全部基线状态，重新 `enable` 不会重扫基线。
 `pause` 由管理员、删除保护或挂载/标记保护触发；保护触发时会写入 `lastError` 并停止该映射的运行时，恢复需管理员处理后清理问题（如恢复 `.fns-native-dir/marker.json`）再执行 `resume`。
@@ -80,7 +80,7 @@ native-directory:
 
 映射视图包含 `initialized`、`status`、`lastScanAt`、`lastSyncAt`、`syncedCountsAvailable`、`syncedFileCount`、`syncedNoteCount`、`syncedAttachmentCount`、`syncedFolderCount`、`syncedSettingCount`、`pendingCount`、`failedCount`、`conflictCount`、`lastError`。
 
-`syncedCountsAvailable` 仅在成功读取到已同步基线计数时为 `true`；为 `false` 时上述计数均为占位零值，客户端应隐藏计数而不是展示。计数数字代表已确认的同步基线（服务端与目录两侧一致并已建立基线），不代表正在待处理或存在冲突的条目。
+`syncedCountsAvailable` 仅在成功读取到已同步基线计数时为 `true`；为 `false` 时上述计数均为占位零值，客户端应隐藏计数而不是展示。计数数字代表已确认的同步基线（服务端与目录两侧一致并已建立基线），不代表正在待处理或存在冲突的条目。只读映射中的文件即使后续被本地工具修改，只要已有已确认的同步基线记录，仍会计入上述数量。
 
 `actions` 的响应固定为 `{action, mapping, preview?}`：`preview` 在 `scan`/`adopt` 时返回；冲突处理后已解决（`resolved`）的冲突重复提交会被拒绝。
 
@@ -88,7 +88,7 @@ native-directory:
 
 服务端二进制自带 `native-dir` 子命令，每条命令通过一次带 `Authorization: Bearer <token>` 的 HTTP 请求与服务端通信；不直接打开数据库、不启动第二守护进程、不依赖 WebGUI 专用端点。令牌从 `--token` 或环境变量 `FNS_TOKEN` 读取，CLI 不打印、不落盘。
 
-> **令牌要求**：`FNS_TOKEN` 必须使用生效管理员手动签发的 **API 令牌**（`POST /api/token` 或 WebGUI 令牌管理中创建，作用域需包含 `config_rw`、`note_rw`、`file_rw` 或 `*`）。WebGUI 浏览器登录令牌（`IssueType=1`，绑定 `WebGUI` 客户端）在无头 CLI 请求中会被鉴权中间件按客户端限制（`code=314`）拒绝；非管理员令牌会被拒绝（`code=411`）。
+> **令牌要求**：`FNS_TOKEN` 必须使用在「令牌管理」或 `POST /api/token` 手动签发的 **API 令牌**。目录映射管理子命令（`status` / `scan` / `adopt` / `enable` / `disable` / `rescan` / `pause` / `resume` / `conflicts` / `resolve`）要求生效管理员的 API 令牌并包含 `config_r` / `config_w` 或 `*`；单篇读写命令（`note get|put`、`file get|put`）直接调用 `/api/note` 与 `/api/file`，使用携带对应 `note_r` / `note_w` / `file_r` / `file_w`（或 `*`）权限的手动 API 令牌即可。WebGUI 浏览器登录令牌（`IssueType=1`，绑定 `WebGUI` 客户端）在无头 CLI 请求中会被鉴权中间件按客户端限制（`code=314`）拒绝；非管理员令牌调用目录管理命令会被拒绝（`code=411`）。
 
 ```bash
 fns-server native-dir --server https://fns.example.com --token "$FNS_TOKEN" status
