@@ -38,6 +38,8 @@ func collisionServices(t *testing.T) (service.NoteService, service.FileService, 
 	nr, fr, dr := dao.NewNoteRepository(d), dao.NewFileRepository(d), dao.NewFolderRepository(d)
 	v := new(servicemocks.MockVaultService)
 	v.On("MustGetID", mock.Anything, int64(1), "v").Return(int64(1), nil)
+	v.On("UpdateNoteStats", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+	v.On("UpdateFileStats", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 	f := new(servicemocks.MockFolderService)
 	f.On("SyncResourceFID", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 	f.On("EnsurePathFID", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(int64(0), nil)

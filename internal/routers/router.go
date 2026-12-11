@@ -1,6 +1,7 @@
 package routers
 
 import (
+	"context"
 	"embed"
 	"net"
 	"net/http"
@@ -101,6 +102,15 @@ func NewRouter(frontendFiles embed.FS, appContainer *app.App, uni *ut.UniversalT
 		WriteTimeout: time.Duration(*cfg.App.WebSocketWriteTimeout) * time.Second,
 	}, appContainer)
 	appContainer.SetWSS(wss)
+
+	// Start the built-in native-directory service once the WebSocket broadcaster
+	// exists. It is a no-op unless the feature is enabled in config.yaml.
+	// WebSocket 广播器就绪后再启动内置本地目录服务；配置未启用时不做任何事。
+	if appContainer.NativeDirectoryService != nil {
+		if err := appContainer.NativeDirectoryService.Start(context.Background()); err != nil {
+			appContainer.Logger().Warn("native directory service start failed", zap.Error(err))
+		}
+	}
 
 	// Initialize WebSocket routes
 	// 初始化 WebSocket 路由

@@ -39,6 +39,33 @@ func EncodeHash32(content string) string {
 	return strconv.Itoa(int(hash))
 }
 
+// HasNonBMPRune reports whether content contains any Unicode code point above U+FFFF
+// (encoded as a surrogate pair in UTF-16), which causes codepoint hashing and UTF-16
+// code-unit hashing to diverge.
+// HasNonBMPRune 判断文本是否包含超出 BMP（U+FFFF 以上，UTF-16 需用代理对表示）的字符；
+// 这类字符会导致码点哈希与 UTF-16 码元哈希结果不同。
+func HasNonBMPRune(content string) bool {
+	for _, r := range content {
+		if r > 0xFFFF {
+			return true
+		}
+	}
+	return false
+}
+
+// EncodeHash32Codepoint computes the legacy 32-bit hash over Unicode code points rather
+// than UTF-16 code units. Early FastNodeSync-CLI (0.1.0) clients sent this hash when
+// notes contained emoji or other non-BMP characters.
+// EncodeHash32Codepoint 按 Unicode 码点（而非 UTF-16 码元）计算旧版 32 位哈希；
+// 早期 FastNodeSync-CLI (0.1.0) 上传含 emoji 等非 BMP 字符的笔记时会使用该口径。
+func EncodeHash32Codepoint(content string) string {
+	var hash int32
+	for _, r := range content {
+		hash = (hash << 5) - hash + r
+	}
+	return strconv.Itoa(int(hash))
+}
+
 const (
 	// FileHashThreshold defines the size threshold (10MB) above which partial hashing is used
 	// FileHashThreshold 定义触发分段哈希的阈值 (10MB)

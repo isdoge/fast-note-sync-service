@@ -300,6 +300,37 @@ Schema: `app.Res`
 
 ---
 
+### Get MCP config & OAuth status
+**Endpoint**: `GET /api/admin/config/mcp`
+
+Get MCP runtime configuration (`server.mcp-enabled`, default `true`, hot-reloaded) and read-only non-sensitive OAuth status (secrets and internal identifiers omitted). Requires effective administrator privileges and `x-client: WebGUI`.
+
+**Parameters**:
+| Name | In | Type | Required | Description |
+|------|----|------|----------|-------------|
+| token | header | string | ✓ | Auth Token |
+
+**Success Response (200)**:
+Schema: `app.Res` wrapping `dto.AdminMCPConfig`
+
+---
+
+### Update MCP config
+**Endpoint**: `POST /api/admin/config/mcp`
+
+Update `enabled`, `ssePingInterval` (`5..3600`), and `disableLocalhostProtection`. Requires effective administrator privileges and `x-client: WebGUI`. Changing `enabled` applies immediately without restart (`reloadRequired: false`); changing `ssePingInterval` or `disableLocalhostProtection` triggers server config reload (`reloadRequired: true`).
+
+**Parameters**:
+| Name | In | Type | Required | Description |
+|------|----|------|----------|-------------|
+| token | header | string | ✓ | Auth Token |
+| params | body | dto.AdminMCPConfigUpdateRequest | ✓ | Config Parameters |
+
+**Success Response (200)**:
+Schema: `app.Res` wrapping `dto.AdminMCPConfig`
+
+---
+
 
 
 ### Get WebGUI basic config
@@ -1746,6 +1777,38 @@ Get specific vault configuration details by vault ID
 
 **Success Response (200)**:
 Schema: `app.Res`
+
+---
+
+## Native Directory APIs
+
+Built-in native directory synchronization endpoints require the effective administrator (`requireEffectiveAdmin`).
+- `/api/admin/native-directories*` sits in the WebGUI group (`x-client: WebGUI` login token).
+- `/api/cli/native-directories*` exposes the runtime subset for manual admin API tokens (`config_r` / `config_w`).
+
+For full semantics and CLI usage, see [docs/native-directory.md](./native-directory.md).
+
+### Overview & Settings (WebGUI Admin)
+- `GET /api/admin/native-directories` — returns `{ enabled, allowedRoots, mappings }`.
+- `GET /api/admin/native-directories/migration-check` — detects currently connected legacy CLI (`fns-cli`) WebSocket clients and runs a bounded scan (depth 3, max 500 dirs) under `allowed-roots` for `.fns_state.json` candidates.
+- `GET /api/admin/native-directories/vaults?uid=<uid>` — lists vaults of target user UID for mapping creation.
+- `POST /api/admin/native-directories/settings` — toggles global switch `{ "enabled": true|false }` and hot-reloads in place.
+
+### Mapping CRUD & Lifecycle (WebGUI Admin)
+- `POST /api/admin/native-directories` — creates a mapping (body: `dto.NativeDirectoryMappingRequest`).
+- `GET /api/admin/native-directories/:id` — returns one `dto.NativeDirectoryMappingView`.
+- `PUT /api/admin/native-directories/:id` — updates mapping settings (target fields locked once `initialized=true`).
+- `DELETE /api/admin/native-directories/:id` — deletes mapping & sync metadata (files on disk untouched).
+- `POST /api/admin/native-directories/:id/actions` — runs `scan | adopt | enable | disable | rescan | pause | resume`.
+- `GET /api/admin/native-directories/:id/conflicts` — lists conflict items.
+- `POST /api/admin/native-directories/:id/conflicts/:conflictId/actions` — resolves conflict with `keep_server | keep_local | keep_both | skip`.
+
+### CLI Mirror Endpoints (Manual Admin API Token)
+- `GET /api/cli/native-directories`
+- `GET /api/cli/native-directories/:id`
+- `POST /api/cli/native-directories/:id/actions`
+- `GET /api/cli/native-directories/:id/conflicts`
+- `POST /api/cli/native-directories/:id/conflicts/:conflictId/actions`
 
 ---
 

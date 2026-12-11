@@ -80,11 +80,17 @@
   * 新增 7 個知識查詢工具：全文搜尋、失效連結、孤立筆記、標籤、最近修改、按前綴列出、庫統計；`note_list`、`file_list` 支援分頁。
   * 支援透過 OpenAI Secure MCP Tunnel 串接 ChatGPT 連接器。
   * 寫入和刪除支援條件提交：帶上讀取時取得的 `revision`，內容已被其他人改動時拒絕而不是覆蓋；另新增筆記歷史查看 / 還原與資料夾清單工具。
+  * 管理員可在「系統設定 → 擴充 → MCP 服務」隨時開啟或關閉 MCP 介面（對應組態項 `server.mcp-enabled`，儲存後立即生效，無需重新啟動）。
 * **🚀 REST API 支援**：
   * 提供標準的 REST API 介面，支援透過程式化方式（如自動化指令碼、AI 助手整合）對 Obsidian 筆記進行增刪改查。
   * 詳情請參閱 [RESTful API 文件](/docs/REST_API.md) 或 [OpenAPI 文件](/docs/swagger.yaml)。
   * 筆記與附件的寫入、刪除支援條件提交（`baseRevision` / `baseHash`），避免覆蓋同時修改。
   * 權杖可以查詢自己的實際權限（`GET /api/user/token-capabilities`），方便用戶端排查「為什麼寫不進去」。
+* **📁 內建本機目錄同步與命令列（CLI）**：
+  * 可把筆記庫按原有目錄結構同步到伺服器上的普通資料夾，方便同機指令碼、本機工具或部落格產生器直接讀寫，不用再單獨執行外部同步用戶端。預設關閉，需先在 `config.yaml` 的 `native-directory.allowed-roots` 指定允許同步的資料夾（Docker 部署需先掛載目錄），再在「系統設定 → 擴充 → 本機目錄 / CLI」開啟。
+  * 支援「只讀匯出」與「雙向同步」；兩側同時改動時記為衝突並由人工選擇，不依修改時間覆蓋；內建掛載檢查與大量刪除保護，刪除映射登記不會刪掉磁碟檔案。
+  * 內建 `native-dir` 子命令，可管理映射與衝突，也可直接依路徑讀寫單篇筆記或上傳下載附件（走 HTTP API，不需要開啟目錄同步或掛載目錄）。
+  * 提供舊版 `FastNodeSync-CLI` 遷移精靈與線上偵測，詳見 [內建本機目錄與 CLI 文件（簡體中文）](/docs/native-directory.md)。
 * **💻 Web 管理面板**：
   * 內建現代化管理介面，輕鬆建立使用者、產生外掛組態、管理倉庫及筆記內容。
   * 支援 WebGUI OIDC 登入。請參閱 [OIDC 登入執行手冊](/docs/runbook/OIDC.zh-TW.md)。
@@ -274,6 +280,7 @@ docker compose up -d
 - [排錯與錯誤碼](/docs/runbook/troubleshooting.zh-CN.md)
 - [遠端部署](/docs/runbook/remote-deploy.zh-CN.md)
 - [對接 Firefly 部落格（回環 Git 閘道，簡體中文）](/docs/runbook/firefly-blog.zh-CN.md)
+- [內建本機目錄與 CLI（簡體中文）](/docs/native-directory.md)
 
 ## 🌐 Nginx 反向代理組態範例
 
@@ -286,6 +293,8 @@ FNS 現已原生支援 **MCP (Model Context Protocol)**，並同時提供 **SSE*
 您可以將 FNS 作為 MCP 服務端直接接入 Cherry Studio、Cursor、Claude Code、hermes-agent 等相容的 AI 用戶端。接入後，AI 即可具備讀寫私人筆記和附件的能力。同時，所有由 MCP 產生的修改，都會透過 WebSocket 即時同步到您的各個裝置終端。
 
 如需使用 Stytch 設定受 OAuth 保護的 MCP 部署，請閱讀 [MCP OAuth 與 Stytch 運行手冊](runbook/mcp-oauth-stytch.zh-TW.md)。
+
+如需暫時停用 MCP，管理員可在 WebGUI「系統設定 → 擴充 → MCP 服務」直接切換開關（對應 `server.mcp-enabled`），儲存後立即生效，無需重新啟動。
 
 ### 通用請求標頭參數
 

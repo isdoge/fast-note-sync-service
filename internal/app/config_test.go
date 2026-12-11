@@ -128,3 +128,26 @@ server:
 	require.NoError(t, err)
 	require.True(t, cfg.Server.MCPDisableLocalhostProtection)
 }
+
+func TestLoadConfigMCPEnabledDefaultAndOverride(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.yaml")
+
+	// Omitted field defaults to true for backward compatibility.
+	require.NoError(t, os.WriteFile(configPath, []byte("server: {}\n"), 0644))
+	cfg, _, err := LoadConfig(configPath)
+	require.NoError(t, err)
+	require.NotNil(t, cfg.Server.MCPEnabled)
+	require.True(t, *cfg.Server.MCPEnabled)
+	require.True(t, cfg.Server.MCPEnabledValue())
+
+	// Explicit false is preserved even after defaults.Set re-run.
+	require.NoError(t, os.WriteFile(configPath, []byte("server:\n  mcp-enabled: false\n"), 0644))
+	cfg, _, err = LoadConfig(configPath)
+	require.NoError(t, err)
+	require.NotNil(t, cfg.Server.MCPEnabled)
+	require.False(t, *cfg.Server.MCPEnabled)
+	require.False(t, cfg.Server.MCPEnabledValue())
+
+	// Zero-value ServerConfig defensively falls back to true.
+	require.True(t, config.ServerConfig{}.MCPEnabledValue())
+}

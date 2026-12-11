@@ -16,6 +16,16 @@ func registerMCPRoutes(api *gin.RouterGroup, appContainer *app.App, wss *pkgapp.
 	// MCP 路由 (无超时限制)
 	mcpHandler := mcp_router.NewMCPHandler(appContainer, wss)
 	mcpGroup := api.Group("/mcp")
+	mcpGroup.Use(func(c *gin.Context) {
+		if !appContainer.IsMCPEnabled() {
+			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{
+				"error":   "mcp_disabled",
+				"message": "MCP service is disabled by administrator",
+			})
+			return
+		}
+		c.Next()
+	})
 	mcpGroup.Use(middleware.MCPOAuthWithConfigStrict(cfg.OAuth, cfg.Security.AuthTokenKey, appContainer.TokenService, appContainer.UserRepo, cfg.Security.StrictEmptyProtocol))
 	{
 		// Legacy SSE transport (backward compatible) / 旧版 SSE 传输（向后兼容）

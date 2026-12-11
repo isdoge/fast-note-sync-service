@@ -34,6 +34,11 @@ type ServerConfig struct {
 	// ShareBaseUrl external share page base URL
 	// ShareBaseUrl 外部分享页面基础 URL
 	ShareBaseUrl string `yaml:"share-base-url"`
+	// MCPEnabled controls whether MCP endpoints accept requests.
+	// Must be *bool so omitted fields default to true (backward compatible) while explicit false sticks.
+	// MCPEnabled 控制是否启用 MCP 服务端点。
+	// 必须用 *bool：缺省时默认为 true（保持向后兼容），显式配置 false 才关闭。
+	MCPEnabled *bool `yaml:"mcp-enabled" default:"true"`
 	// MCPSSEPingInterval MCP SSE ping interval (seconds)
 	// MCPSSEPingInterval MCP SSE 保活心跳间隔（秒）
 	MCPSSEPingInterval int `yaml:"mcp-sse-ping-interval" default:"30"`
@@ -43,4 +48,13 @@ type ServerConfig struct {
 	// CustomResponseHeaders custom response headers for all requests
 	// CustomResponseHeaders 所有请求的自定义响应头
 	CustomResponseHeaders map[string]string `yaml:"custom-response-headers"` // Custom response headers mapped to string
+}
+
+// MCPEnabledValue reports whether MCP endpoints are enabled. A nil pointer defaults to true.
+// MCPEnabledValue 返回 MCP 服务端点是否启用；nil 指针回退为 true。
+func (c ServerConfig) MCPEnabledValue() bool {
+	if c.MCPEnabled == nil {
+		return true
+	}
+	return *c.MCPEnabled
 }

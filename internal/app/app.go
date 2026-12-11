@@ -191,20 +191,97 @@ func (a *App) ApplyConfigFileReload(next *AppConfig) bool {
 	}
 
 	a.configMu.Lock()
-	defer a.configMu.Unlock()
 	if hot != a.configHotFingerprint {
+		a.configMu.Unlock()
 		return true
 	}
 
 	previousAdminUID := a.config.User.AdminUID
 	a.config.User.AdminUID = next.User.AdminUID
+	previousNativeDirEnabled := a.config.NativeDirectory.EnabledValue()
+	nextNativeDirEnabled := next.NativeDirectory.EnabledValue()
+	nextEnabledCopy := nextNativeDirEnabled
+	a.config.NativeDirectory.Enabled = &nextEnabledCopy
+	previousMCPEnabled := a.config.Server.MCPEnabledValue()
+	nextMCPEnabled := next.Server.MCPEnabledValue()
+	nextMCPEnabledCopy := nextMCPEnabled
+	a.config.Server.MCPEnabled = &nextMCPEnabledCopy
 	a.configHotFingerprint = hot
+	a.configMu.Unlock()
+
 	if previousAdminUID != next.User.AdminUID {
 		a.logger.Info("config reload applied without restart",
 			zap.String("field", "user.admin-uid"),
 			zap.Int("value", next.User.AdminUID))
 	}
+	if previousNativeDirEnabled != nextNativeDirEnabled {
+		a.logger.Info("config reload applied without restart",
+			zap.String("field", "native-directory.enabled"),
+			zap.Bool("value", nextNativeDirEnabled))
+		if a.Services != nil && a.NativeDirectoryService != nil {
+			if err := a.NativeDirectoryService.SyncGlobalRuntime(context.Background()); err != nil {
+				a.logger.Warn("native directory: sync global runtime on reload failed", zap.Error(err))
+			}
+		}
+	}
+	if previousMCPEnabled != nextMCPEnabled {
+		a.logger.Info("config reload applied without restart",
+			zap.String("field", "server.mcp-enabled"),
+			zap.Bool("value", nextMCPEnabled))
+	}
 	return false
+}
+
+// IsMCPEnabled reports whether the MCP service endpoints are currently enabled.
+// IsMCPEnabled 返回 MCP 服务端点当前是否处于启用状态。
+func (a *App) IsMCPEnabled() bool {
+	if a == nil || a.config == nil {
+		return true
+	}
+	a.configMu.Lock()
+	defer a.configMu.Unlock()
+	return a.config.Server.MCPEnabledValue()
+}
+
+// UpdateMCPConfig persists MCP runtime configuration changes and reports whether
+// changing init-bound options requires a server rebuild/restart.
+// UpdateMCPConfig 持久化 MCP 运行时配置变更，并报告是否改动了需要重建/重启服务的选项。
+func (a *App) UpdateMCPConfig(enabled *bool, ssePingInterval *int, disableLocalhostProtection *bool) (bool, error) {
+	if a == nil || a.config == nil {
+		return false, fmt.Errorf("app config is nil")
+	}
+
+	a.configMu.Lock()
+	defer a.configMu.Unlock()
+
+	prevEnabled := a.config.Server.MCPEnabled
+	prevPing := a.config.Server.MCPSSEPingInterval
+	prevDisable := a.config.Server.MCPDisableLocalhostProtection
+
+	if enabled != nil {
+		v := *enabled
+		a.config.Server.MCPEnabled = &v
+	}
+	if ssePingInterval != nil {
+		a.config.Server.MCPSSEPingInterval = *ssePingInterval
+	}
+	if disableLocalhostProtection != nil {
+		a.config.Server.MCPDisableLocalhostProtection = *disableLocalhostProtection
+	}
+
+	if err := a.config.Save(); err != nil {
+		a.config.Server.MCPEnabled = prevEnabled
+		a.config.Server.MCPSSEPingInterval = prevPing
+		a.config.Server.MCPDisableLocalhostProtection = prevDisable
+		return false, err
+	}
+
+	if a.configHotFingerprint != "" {
+		hot, err := ConfigFingerprint(a.config, true)
+		return err != nil || hot != a.configHotFingerprint, nil
+	}
+	return a.config.Server.MCPSSEPingInterval != prevPing ||
+		a.config.Server.MCPDisableLocalhostProtection != prevDisable, nil
 }
 
 // Logger gets logger
@@ -345,6 +422,9 @@ func (a *App) SetWSS(wss *pkgapp.WebsocketServer) {
 				a.wss.UpdateTokenScope(uid, tokenID, scope)
 			}
 		})
+	}
+	if a.wss != nil && a.Services != nil && a.Services.NativeDirectoryService != nil {
+		a.Services.NativeDirectoryService.SetBroadcaster(a.wss)
 	}
 }
 
@@ -721,6 +801,18 @@ func (a *App) Shutdown(ctx context.Context) error {
 		a.wss.CloseAllConnections()
 		a.wss.WaitAllClosed(10 * time.Second)
 		a.logger.Info("All WebSocket connections closed")
+	}
+
+	// 0.05 Stop native-directory watchers and the task worker. It must happen
+	// after WebSocket connections are closed and before the business services and
+	// write queue stop, because a reconcile may still call them.
+	// 0.05 停止本地目录监听器与任务 worker。必须在 WebSocket 关闭之后、业务服务与
+	// 写队列停止之前，因为对账任务仍可能调用它们。
+	if a.Services != nil && a.NativeDirectoryService != nil {
+		a.logger.Info("Shutting down native directory service...")
+		if err := a.NativeDirectoryService.Shutdown(ctx); err != nil {
+			a.logger.Warn("Native directory service shutdown error", zap.Error(err))
+		}
 	}
 
 	// 0.1 Shutdown ShareService (sync final statistics)

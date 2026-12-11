@@ -180,7 +180,12 @@ type noteService struct {
 	config         *ServiceConfig               // Service configuration // 服务配置
 	backupService  BackupService                // Backup service // 备份服务
 	gitSyncService GitSyncService               // Git sync service // Git 同步服务
+	onVaultUpdated func(uid, vaultID int64)     // Native-directory hook // 本地目录变更通知钩子
 	countTimers    *sync.Map                    // Timers for CountSizeSum debounce // CountSizeSum 防抖计时器
+}
+
+func (s *noteService) setVaultMutationHook(fn func(uid, vaultID int64)) {
+	s.onVaultUpdated = fn
 }
 
 // NewNoteService creates NoteService instance
@@ -227,6 +232,7 @@ func (s *noteService) WithClient(clientType, name, version string) NoteService {
 		config:         s.config,
 		backupService:  s.backupService,
 		gitSyncService: s.gitSyncService,
+		onVaultUpdated: s.onVaultUpdated,
 		countTimers:    s.countTimers, // Share the same timer map // 共享同一个计时器 map
 	}
 }
@@ -335,17 +341,111 @@ func (s *noteService) UpdateCheckWithNote(ctx context.Context, uid int64, params
 	return mode, note, noteDTO, err
 }
 
+// canonicalizeLegacyNoteHash upgrades an incoming legacy codepoint note hash onto the
+// UTF-16 scheme when the body proves it was computed by an early FastNodeSync-CLI
+// client on non-BMP characters. Unrelated and synthetic hashes are returned unchanged.
+// canonicalizeLegacyNoteHash 当正文含非 BMP 字符且入参恰好等于码点哈希时，将其归一
+// 为 UTF-16 哈希；无关哈希与测试用占位哈希保持原样返回。
+func canonicalizeLegacyNoteHash(content, contentHash string) string {
+	if contentHash == "" || !util.HasNonBMPRune(content) {
+		return contentHash
+	}
+	canonical := util.EncodeHash32(content)
+	if contentHash != canonical && contentHash == util.EncodeHash32Codepoint(content) {
+		return canonical
+	}
+	return contentHash
+}
+
+// realignLegacyContentHash upgrades a stored non-BMP note's legacy codepoint content_hash
+// to the canonical UTF-16 hash in place using CAS without touching updated_timestamp or revision.
+// realignLegacyContentHash 对库中非 BMP 笔记的旧码点 content_hash 做 CAS 就地校正，
+// 升级为 UTF-16 口径且不刷新 updated_timestamp 与 revision。
+func (s *noteService) realignLegacyContentHash(ctx context.Context, uid int64, note *domain.Note) (bool, error) {
+	if note == nil || note.Action == domain.NoteActionDelete || note.ContentPurged != 0 ||
+		note.ContentHash == "" || !util.HasNonBMPRune(note.Content) {
+		return false, nil
+	}
+	current := util.EncodeHash32(note.Content)
+	legacy := util.EncodeHash32Codepoint(note.Content)
+	if legacy == current || note.ContentHash != legacy {
+		return false, nil
+	}
+	ok, err := s.noteRepo.UpdateContentHashIfCurrent(ctx, note.ID, uid, legacy, current)
+	if err != nil {
+		return false, err
+	}
+	if !ok {
+		return false, nil
+	}
+	note.ContentHash = current
+	zap.L().Info("legacy note content hash realigned",
+		zap.Int64(logger.FieldUID, uid),
+		zap.Int64("noteId", note.ID),
+		zap.String(logger.FieldPath, note.Path),
+	)
+	return true, nil
+}
+
+// RealignLegacyContentHash verifies the stored note still holds expectedLegacyHash computed
+// over Unicode code points and atomically replaces it with canonicalHash (UTF-16) in place.
+// RealignLegacyContentHash 校验库内笔记仍持有与码点哈希一致的 expectedLegacyHash 后，
+// 通过 CAS 原地替换为 canonicalHash（UTF-16），供本地目录对账/物化按需校正存量行。
+func (s *noteService) RealignLegacyContentHash(ctx context.Context, uid int64, vault, path, pathHash, expectedLegacyHash, canonicalHash string) (bool, error) {
+	if expectedLegacyHash == "" || canonicalHash == "" || expectedLegacyHash == canonicalHash {
+		return false, nil
+	}
+	vaultID, err := s.vaultService.MustGetID(ctx, uid, vault)
+	if err != nil {
+		return false, err
+	}
+	note, err := s.noteRepo.GetByPathHashAndPath(ctx, pathHash, path, vaultID, uid)
+	if err != nil {
+		return false, err
+	}
+	if note == nil || note.Action == domain.NoteActionDelete || note.ContentPurged != 0 ||
+		note.ContentHash != expectedLegacyHash || !util.HasNonBMPRune(note.Content) {
+		return false, nil
+	}
+	if util.EncodeHash32Codepoint(note.Content) != expectedLegacyHash || util.EncodeHash32(note.Content) != canonicalHash {
+		return false, nil
+	}
+	ok, err := s.noteRepo.UpdateContentHashIfCurrent(ctx, note.ID, uid, expectedLegacyHash, canonicalHash)
+	if err != nil {
+		return false, err
+	}
+	if ok {
+		zap.L().Info("legacy note content hash realigned",
+			zap.Int64(logger.FieldUID, uid),
+			zap.Int64("noteId", note.ID),
+			zap.String(logger.FieldPath, note.Path),
+		)
+	}
+	return ok, nil
+}
+
 // evalUpdateCheck 是 UpdateCheck / UpdateCheckWithNote 共用的判定逻辑，接受已查到的 note（可能为 nil）
 // evalUpdateCheck is the decision logic shared by UpdateCheck / UpdateCheckWithNote, taking an
 // already-fetched note (may be nil)
 func (s *noteService) evalUpdateCheck(ctx context.Context, uid int64, note *domain.Note, params *dto.NoteUpdateCheckRequest) (string, *dto.NoteDTO, error) {
 	if note != nil {
-		noteDTO := s.domainToDTO(note)
 		// Check if content is consistent
 		// 检查内容是否一致
 		if note.Action == "delete" {
 			return "Create", nil, nil
 		}
+		if note.ContentHash != params.ContentHash {
+			if _, aerr := s.realignLegacyContentHash(ctx, uid, note); aerr != nil {
+				zap.L().Warn("legacy note content hash realign failed",
+					zap.Int64(logger.FieldUID, uid),
+					zap.Int64("noteId", note.ID),
+					zap.String(logger.FieldPath, note.Path),
+					zap.String(logger.FieldMethod, "NoteService.evalUpdateCheck"),
+					zap.Error(aerr),
+				)
+			}
+		}
+		noteDTO := s.domainToDTO(note)
 		if note.ContentHash == params.ContentHash {
 			// Notify user to update mtime when user mtime is less than server mtime
 			// 当用户 mtime 小于服务端 mtime 时，通知用户更新 mtime
@@ -420,6 +520,8 @@ func (s *noteService) ModifyOrCreate(ctx context.Context, uid int64, params *dto
 	}
 	defer unlock()
 
+	contentHash := canonicalizeLegacyNoteHash(params.Content, params.ContentHash)
+
 	modifyOrCreate := func() (any, error) {
 		var isNew bool
 		note := preFetchedNote
@@ -435,8 +537,20 @@ func (s *noteService) ModifyOrCreate(ctx context.Context, uid int64, params *dto
 				return nil, code.ErrorNoteExist
 			}
 
+			if note.Action != domain.NoteActionDelete && note.ContentHash != contentHash {
+				if _, aerr := s.realignLegacyContentHash(ctx, uid, note); aerr != nil {
+					zap.L().Warn("legacy note content hash realign failed",
+						zap.Int64(logger.FieldUID, uid),
+						zap.Int64("noteId", note.ID),
+						zap.String(logger.FieldPath, note.Path),
+						zap.String(logger.FieldMethod, "NoteService.ModifyOrCreate"),
+						zap.Error(aerr),
+					)
+				}
+			}
+
 			// Check if content is consistent, excluding notes marked as deleted
-			if mtimeCheck && note.Action != domain.NoteActionDelete && note.Mtime == params.Mtime && note.ContentHash == params.ContentHash {
+			if mtimeCheck && note.Action != domain.NoteActionDelete && note.Mtime == params.Mtime && note.ContentHash == contentHash {
 				// 幂等短路：内容与 mtime 均一致，无需写库。必须返回有效 DTO——
 				// 调用方无条件访问 note 的字段，返回 nil 会导致空指针 panic。
 				// Must return a valid DTO: the caller unconditionally dereferences
@@ -445,7 +559,7 @@ func (s *noteService) ModifyOrCreate(ctx context.Context, uid int64, params *dto
 			}
 			// If content is consistent but modification time is different, only update modification time
 			// 检查内容是否一致但修改时间不同，则只更新修改时间（墓碑记录不走此分支，须经下方墓碑闸门）
-			if mtimeCheck && note.Action != domain.NoteActionDelete && note.Mtime < params.Mtime && note.ContentHash == params.ContentHash {
+			if mtimeCheck && note.Action != domain.NoteActionDelete && note.Mtime < params.Mtime && note.ContentHash == contentHash {
 				err := s.noteRepo.UpdateActionMtime(ctx, domain.NoteActionModify, params.Mtime, note.ID, uid)
 				if err != nil {
 					return nil, code.ErrorDBQuery.WithDetails(err.Error())
@@ -480,7 +594,8 @@ func (s *noteService) ModifyOrCreate(ctx context.Context, uid int64, params *dto
 				// 都无法证明晚于删除时刻（含容差）。内容不同说明客户端有服务端未见过的
 				// 修改，按正常上传复活，避免调用方补发删除导致这份修改丢失。
 				// 典型场景：客户端本地状态失效后全量重报历史文件，把服务端删除顶回来。
-				if note.ContentHash == params.ContentHash && isStaleRevive(params.Mtime, params.Ctime, note.UpdatedTimestamp) {
+				hashMatches := note.ContentHash == contentHash || (params.ContentHash != contentHash && note.ContentHash == params.ContentHash)
+				if hashMatches && isStaleRevive(params.Mtime, params.Ctime, note.UpdatedTimestamp) {
 					zap.L().Info("stale revive rejected",
 						zap.Int64(logger.FieldUID, uid),
 						zap.String(logger.FieldPath, note.Path),
@@ -501,7 +616,7 @@ func (s *noteService) ModifyOrCreate(ctx context.Context, uid int64, params *dto
 			note.Path = params.Path
 			note.PathHash = params.PathHash
 			note.Content = params.Content
-			note.ContentHash = params.ContentHash
+			note.ContentHash = contentHash
 			note.ClientName = s.clientName
 			note.ClientType = s.clientType
 			note.ClientVersion = s.clientVer
@@ -573,6 +688,9 @@ func (s *noteService) ModifyOrCreate(ctx context.Context, uid int64, params *dto
 			if s.gitSyncService != nil {
 				go s.gitSyncService.NotifyUpdated(uid, vaultID)
 			}
+			if s.onVaultUpdated != nil {
+				go s.onVaultUpdated(uid, vaultID)
+			}
 
 			return &result{isNew: isNew, dto: s.domainToDTO(updated)}, nil
 		}
@@ -589,7 +707,7 @@ func (s *noteService) ModifyOrCreate(ctx context.Context, uid int64, params *dto
 			Path:          params.Path,
 			PathHash:      params.PathHash,
 			Content:       params.Content,
-			ContentHash:   params.ContentHash,
+			ContentHash:   contentHash,
 			ClientName:    s.clientName,
 			ClientType:    s.clientType,
 			ClientVersion: s.clientVer,
@@ -620,6 +738,9 @@ func (s *noteService) ModifyOrCreate(ctx context.Context, uid int64, params *dto
 
 		if s.gitSyncService != nil {
 			go s.gitSyncService.NotifyUpdated(uid, vaultID)
+		}
+		if s.onVaultUpdated != nil {
+			go s.onVaultUpdated(uid, vaultID)
 		}
 
 		return &result{isNew: isNew, dto: s.domainToDTO(created)}, nil
@@ -739,6 +860,9 @@ func (s *noteService) Delete(ctx context.Context, uid int64, params *dto.NoteDel
 	if s.gitSyncService != nil {
 		go s.gitSyncService.NotifyUpdated(uid, vaultID)
 	}
+	if s.onVaultUpdated != nil {
+		go s.onVaultUpdated(uid, vaultID)
+	}
 
 	return s.domainToDTO(note), nil
 }
@@ -818,6 +942,9 @@ func (s *noteService) Restore(ctx context.Context, uid int64, params *dto.NoteRe
 	}
 	if s.gitSyncService != nil {
 		go s.gitSyncService.NotifyUpdated(uid, vaultID)
+	}
+	if s.onVaultUpdated != nil {
+		go s.onVaultUpdated(uid, vaultID)
 	}
 
 	return s.domainToDTO(updated), nil
@@ -980,6 +1107,9 @@ func (s *noteService) Rename(ctx context.Context, uid int64, params *dto.NoteRen
 		}
 		if s.gitSyncService != nil {
 			go s.gitSyncService.NotifyUpdated(uid, vaultID)
+		}
+		if s.onVaultUpdated != nil {
+			go s.onVaultUpdated(uid, vaultID)
 		}
 
 		return &result{oldNote: s.domainToDTO(oldNote), newNote: s.domainToDTO(newNoteCreated)}, nil

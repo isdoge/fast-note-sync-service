@@ -101,6 +101,11 @@ type settingService struct {
 	clientName     string                   // Client name // 客户端名称
 	clientVer      string                   // Client version // 客户端版本
 	config         *ServiceConfig           // Service configuration // 服务配置
+	onVaultUpdated func(uid, vaultID int64) // Native-directory hook // 本地目录变更通知钩子
+}
+
+func (s *settingService) setVaultMutationHook(fn func(uid, vaultID int64)) {
+	s.onVaultUpdated = fn
 }
 
 // NewSettingService creates SettingService instance
@@ -127,6 +132,7 @@ func (s *settingService) WithClient(clientType, name, version string) SettingSer
 		clientName:     name,
 		clientVer:      version,
 		config:         s.config,
+		onVaultUpdated: s.onVaultUpdated,
 	}
 }
 
@@ -160,6 +166,9 @@ func (s *settingService) UpdateCheck(ctx context.Context, uid int64, params *dto
 	vaultID, err := s.vaultService.MustGetID(ctx, uid, params.Vault)
 	if err != nil {
 		return "", nil, err
+	}
+	if params.PathHash == "" && params.Path != "" {
+		params.PathHash = util.EncodeHash32(params.Path)
 	}
 
 	setting, _ := s.settingRepo.GetByPathHash(ctx, params.PathHash, vaultID, uid)
@@ -213,6 +222,9 @@ func (s *settingService) ModifyOrCreate(ctx context.Context, uid int64, params *
 	vaultID, err := s.vaultService.MustGetID(ctx, uid, params.Vault)
 	if err != nil {
 		return false, nil, err
+	}
+	if params.PathHash == "" && params.Path != "" {
+		params.PathHash = util.EncodeHash32(params.Path)
 	}
 
 	// 客户端未上报内容哈希时由服务端回退计算：二进制配置（fns-bin-v1: 前缀）
@@ -347,6 +359,9 @@ func (s *settingService) ModifyOrCreate(ctx context.Context, uid int64, params *
 			if s.syncLogService != nil {
 				s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeSetting, domain.SyncLogActionModify, "content,mtime", updated.Path, updated.PathHash, s.clientType, s.clientName, s.clientVer, updated.Size)
 			}
+			if s.onVaultUpdated != nil {
+				go s.onVaultUpdated(uid, vaultID)
+			}
 
 			return &result{isNew: false, dto: s.domainToDTO(updated)}, nil
 		}
@@ -379,6 +394,9 @@ func (s *settingService) ModifyOrCreate(ctx context.Context, uid int64, params *
 		if s.syncLogService != nil {
 			s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeSetting, domain.SyncLogActionCreate, "", created.Path, created.PathHash, s.clientType, s.clientName, s.clientVer, created.Size)
 		}
+		if s.onVaultUpdated != nil {
+			go s.onVaultUpdated(uid, vaultID)
+		}
 
 		return &result{isNew: true, dto: s.domainToDTO(created)}, nil
 	})
@@ -405,6 +423,9 @@ func (s *settingService) Delete(ctx context.Context, uid int64, params *dto.Sett
 	vaultID, err := s.vaultService.MustGetID(ctx, uid, params.Vault)
 	if err != nil {
 		return nil, err
+	}
+	if params.PathHash == "" && params.Path != "" {
+		params.PathHash = util.EncodeHash32(params.Path)
 	}
 
 	setting, err := s.settingRepo.GetByPathHash(ctx, params.PathHash, vaultID, uid)
@@ -480,6 +501,9 @@ func (s *settingService) Delete(ctx context.Context, uid int64, params *dto.Sett
 	if s.syncLogService != nil {
 		s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeSetting, domain.SyncLogActionSoftDelete, "", setting.Path, setting.PathHash, s.clientType, s.clientName, s.clientVer, 0)
 	}
+	if s.onVaultUpdated != nil {
+		go s.onVaultUpdated(uid, vaultID)
+	}
 
 	return s.domainToDTO(updated), nil
 }
@@ -492,6 +516,9 @@ func (s *settingService) Get(ctx context.Context, uid int64, params *dto.Setting
 	vaultID, err := s.vaultService.MustGetID(ctx, uid, params.Vault)
 	if err != nil {
 		return nil, err
+	}
+	if params.PathHash == "" && params.Path != "" {
+		params.PathHash = util.EncodeHash32(params.Path)
 	}
 
 	setting, err := s.settingRepo.GetByPathHash(ctx, params.PathHash, vaultID, uid)
@@ -593,6 +620,12 @@ func (s *settingService) Rename(ctx context.Context, uid int64, params *dto.Sett
 	if err != nil {
 		return nil, err
 	}
+	if params.OldPathHash == "" && params.OldPath != "" {
+		params.OldPathHash = util.EncodeHash32(params.OldPath)
+	}
+	if params.NewPathHash == "" && params.NewPath != "" {
+		params.NewPathHash = util.EncodeHash32(params.NewPath)
+	}
 
 	// 1. Find the old setting
 	n, err := s.settingRepo.GetByPathHash(ctx, params.OldPathHash, vaultID, uid)
@@ -660,6 +693,9 @@ func (s *settingService) Rename(ctx context.Context, uid int64, params *dto.Sett
 	if s.syncLogService != nil {
 		s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeSetting, domain.SyncLogActionRename, "path", newSettingCreated.Path, newSettingCreated.PathHash, s.clientType, s.clientName, s.clientVer, newSettingCreated.Size)
 	}
+	if s.onVaultUpdated != nil {
+		go s.onVaultUpdated(uid, vaultID)
+	}
 
 	return s.domainToDTO(newSettingCreated), nil
 }
@@ -708,7 +744,13 @@ func (s *settingService) ClearByVault(ctx context.Context, uid int64, vaultName 
 	if err != nil {
 		return err
 	}
-	return s.settingRepo.TombstoneByVaultID(ctx, vaultID, uid)
+	if err := s.settingRepo.TombstoneByVaultID(ctx, vaultID, uid); err != nil {
+		return err
+	}
+	if s.onVaultUpdated != nil {
+		go s.onVaultUpdated(uid, vaultID)
+	}
+	return nil
 }
 
 // CleanDuplicateSettings cleans up duplicate configuration records

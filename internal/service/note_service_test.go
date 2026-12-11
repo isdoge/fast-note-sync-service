@@ -131,6 +131,7 @@ func TestNoteService_Rename_MigratesNoteHistory(t *testing.T) {
 
 	// Rename 主流程依赖
 	vaultSvc.On("MustGetID", mock.Anything, int64(1), "obsidian-vault").Return(int64(1), nil)
+	vaultSvc.On("UpdateNoteStats", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 	noteRepo.On("GetAllByPathHashAndPath", mock.Anything, "newpathhash", mock.Anything, int64(1), int64(1)).Return(nil, nil)
 	noteRepo.On("GetByPathHashAndPath", mock.Anything, "oldpathhash", mock.Anything, int64(1), int64(1)).Return(oldNote, nil)
 	noteRepo.On("Update", mock.Anything, mock.AnythingOfType("*domain.Note"), int64(1)).Return(oldNote, nil)
@@ -208,6 +209,7 @@ func TestNoteService_Rename_NewRecordKeepsSize(t *testing.T) {
 	var created *domain.Note
 
 	vaultSvc.On("MustGetID", mock.Anything, int64(1), "obsidian-vault").Return(int64(1), nil)
+	vaultSvc.On("UpdateNoteStats", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 	noteRepo.On("GetAllByPathHashAndPath", mock.Anything, "newpathhash", mock.Anything, int64(1), int64(1)).Return(nil, nil)
 	noteRepo.On("GetByPathHashAndPath", mock.Anything, "oldpathhash", mock.Anything, int64(1), int64(1)).Return(oldNote, nil)
 	noteRepo.On("Update", mock.Anything, mock.AnythingOfType("*domain.Note"), int64(1)).Return(oldNote, nil)
@@ -260,6 +262,7 @@ func TestNoteService_Rename_ReusedRecordTakesSizeAndCtime(t *testing.T) {
 	var updated []domain.Note
 
 	vaultSvc.On("MustGetID", mock.Anything, int64(1), "obsidian-vault").Return(int64(1), nil)
+	vaultSvc.On("UpdateNoteStats", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 	noteRepo.On("GetAllByPathHashAndPath", mock.Anything, "newpathhash", mock.Anything, int64(1), int64(1)).Return(deletedAtTarget, nil)
 	noteRepo.On("GetByPathHashAndPath", mock.Anything, "oldpathhash", mock.Anything, int64(1), int64(1)).Return(oldNote, nil)
 	noteRepo.On("Update", mock.Anything, mock.AnythingOfType("*domain.Note"), int64(1)).

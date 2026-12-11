@@ -80,11 +80,17 @@
   * 지식 조회 도구 7종 추가: 전문 검색, 깨진 링크, 고립 노트, 태그, 최근 수정, 접두사별 목록, 보관소 통계. `note_list`, `file_list` 페이지네이션 지원.
   * OpenAI Secure MCP Tunnel을 통해 ChatGPT 커넥터로 연결할 수 있습니다.
   * 쓰기와 삭제는 조건부 커밋을 지원합니다: 읽을 때 받은 `revision`을 함께 보내면, 다른 사람이 내용을 변경한 경우 덮어쓰지 않고 거부됩니다. 또한 노트 이력 보기 / 복원과 폴더 목록 도구를 추가했습니다.
+  * 관리자는「시스템 설정 → 확장 → MCP 서비스」에서 언제든 MCP 엔드포인트를 켜거나 끌 수 있습니다(`server.mcp-enabled`에 해당하며 저장 후 재시작 없이 즉시 적용됩니다).
 * **🚀 REST API 지원**:
   * 표준 REST API 인터페이스를 제공하여 프로그램 방식(예: 자동화 스크립트, AI 비서 통합)을 통한 Obsidian 노트의 CRUD 작업을 지원합니다.
   * 자세한 내용은 [RESTful API 문서](/docs/REST_API.md) 또는 [OpenAPI 문서](/docs/swagger.yaml)를 참조하세요.
   * 노트와 첨부 파일의 쓰기, 삭제는 조건부 커밋(`baseRevision` / `baseHash`)을 지원하여 동시 수정 덮어쓰기를 방지합니다.
   * 토큰은 자신의 실제 권한을 조회할 수 있습니다(`GET /api/user/token-capabilities`). 클라이언트가 '왜 쓸 수 없는지'를 진단하는 데 유용합니다.
+* **📁 내장 로컬 디렉터리 동기화 및 CLI**:
+  * 서버의 일반 폴더에 기존 디렉터리 구조 그대로 노트 보관소를 동기화하여, 같은 호스트의 스크립트·도구·블로그 생성기가 별도 동기화 클라이언트 없이 직접 읽고 쓸 수 있습니다. 기본값은 비활성화이며, 먼저 `config.yaml`의 `native-directory.allowed-roots`에 허용 폴더를 지정하고(Docker 배포 시 호스트 폴더 마운트 필요)「시스템 설정 → 확장 → 로컬 디렉터리 / CLI」에서 활성화하세요.
+  * "읽기 전용 내보내기"와 "양방향 동기화"를 지원합니다. 양쪽에서 동시에 수정된 파일은 수정 시각으로 덮어쓰지 않고 충돌로 기록해 직접 선택할 수 있으며, 마운트 확인과 대량 삭제 보호가 내장되어 매핑 등록을 삭제해도 디스크의 파일은 지워지지 않습니다.
+  * `native-dir` 하위 명령을 내장하여 매핑과 충돌을 관리하거나, HTTP API를 통해 경로 기준으로 단일 노트 읽기/쓰기 및 첨부 파일 업로드/다운로드를 수행할 수 있습니다(디렉터리 동기화 활성화나 폴더 마운트 불필요).
+  * 기존 `FastNodeSync-CLI` 마이그레이션 안내와 온라인 클라이언트 감지를 제공합니다. 자세한 내용은 [내장 로컬 디렉터리 및 CLI 문서(중국어)](/docs/native-directory.md)를 참조하세요.
 * **💻 웹 관리 패널**:
   * 현대적인 관리 인터페이스가 내장되어 사용자 생성, 플러그인 구성 생성, 저장소 및 노트 콘텐츠 관리를 쉽게 처리할 수 있습니다.
   * 만료된 로그인 토큰을 매일 자동으로 정리합니다.
@@ -273,6 +279,7 @@ docker compose up -d
 - [문제 해결 및 오류 코드](/docs/runbook/troubleshooting.en.md)
 - [원격 배포](/docs/runbook/remote-deploy.en.md)
 - [Firefly 블로그 게시(루프백 Git 게이트웨이, 영어)](/docs/runbook/firefly-blog.en.md)
+- [내장 로컬 디렉터리 및 CLI(중국어)](/docs/native-directory.md)
 
 ## 🌐 Nginx 역방향 프록시 예
 
@@ -283,6 +290,8 @@ docker compose up -d
 FNS는 현재 **MCP (Model Context Protocol)**를 기본 지원하며, **SSE** 및 **StreamableHTTP** 두 가지 전송 프로토콜을 모두 제공합니다.
 
 FNS를 MCP 서버로 Cherry Studio, Cursor, Claude Code, hermes-agent 등 호환되는 AI 클라이언트에 직접 연결할 수 있습니다. 연결 후 AI는 개인 노트와 첨부 파일을 읽고 쓸 수 있는 권한을 얻게 됩니다. 또한 MCP를 통한 변경 사항은 WebSocket을 통해 실시간으로 각 클라이언트 디바이스에 동기화됩니다.
+
+MCP를 일시적으로 중지하려면 관리자가 WebGUI「시스템 설정 → 확장 → MCP 서비스」에서 스위치를 전환하면 되며(`server.mcp-enabled`에 해당), 저장 후 재시작 없이 바로 적용됩니다.
 
 ### 공통 요청 헤더 매개변수
 

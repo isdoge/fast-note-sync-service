@@ -48,11 +48,16 @@ type folderService struct {
 	sf             *singleflight.Group // Singleflight group for concurrency control // 用于并发控制的 Singleflight 组
 	backupService  BackupService
 	gitSyncService GitSyncService
+	onVaultUpdated func(uid, vaultID int64)
 	pool           *workerpool.Pool
 	syncLogService SyncLogService
 	clientType     string
 	clientName     string
 	clientVersion  string
+}
+
+func (s *folderService) setVaultMutationHook(fn func(uid, vaultID int64)) {
+	s.onVaultUpdated = fn
 }
 
 func NewFolderService(folderRepo domain.FolderRepository, noteRepo domain.NoteRepository, fileRepo domain.FileRepository, vaultSvc VaultService, backupSvc BackupService, gitSyncSvc GitSyncService, syncLogSvc SyncLogService, pool *workerpool.Pool) FolderService {
@@ -191,6 +196,9 @@ func (s *folderService) UpdateOrCreate(ctx context.Context, uid int64, params *d
 	if s.syncLogService != nil {
 		s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFolder, domain.SyncLogActionCreate, "", f.Path, f.PathHash, s.clientType, s.clientName, s.clientVersion, 0)
 	}
+	if s.onVaultUpdated != nil {
+		go s.onVaultUpdated(uid, vaultID)
+	}
 
 	return s.domainToDTO(f), nil
 }
@@ -324,6 +332,9 @@ func (s *folderService) Delete(ctx context.Context, uid int64, params *dto.Folde
 	if s.syncLogService != nil {
 		s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFolder, domain.SyncLogActionDelete, "", f.Path, f.PathHash, s.clientType, s.clientName, s.clientVersion, 0)
 	}
+	if s.onVaultUpdated != nil {
+		go s.onVaultUpdated(uid, vaultID)
+	}
 
 	return s.domainToDTO(f), nil
 }
@@ -416,6 +427,9 @@ func (s *folderService) DeleteTree(ctx context.Context, uid int64, params *dto.F
 	}
 	if s.gitSyncService != nil && (len(notes) > 0 || len(files) > 0) {
 		s.gitSyncService.NotifyUpdated(uid, vaultID)
+	}
+	if s.onVaultUpdated != nil {
+		go s.onVaultUpdated(uid, vaultID)
 	}
 	return s.domainToDTO(root), nil
 }
@@ -528,6 +542,9 @@ func (s *folderService) Rename(ctx context.Context, uid int64, params *dto.Folde
 
 	if s.syncLogService != nil {
 		s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFolder, domain.SyncLogActionRename, "path", newFolderCreated.Path, newFolderCreated.PathHash, s.clientType, s.clientName, s.clientVersion, 0)
+	}
+	if s.onVaultUpdated != nil {
+		go s.onVaultUpdated(uid, vaultID)
 	}
 
 	return s.domainToDTO(oldFolder), s.domainToDTO(newFolderCreated), nil

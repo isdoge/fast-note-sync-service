@@ -8,6 +8,21 @@ func AutoMigrate(db *gorm.DB, key string) error {
 	if db == nil {
 		return nil
 	}
+	// NativeDirectory migrates the four native-directory tables together. They are
+	// main-DB, admin-scoped tables without the note/file path index rules below, so
+	// they bypass the per-model precheck branch. The caller's model key is cached
+	// by Dao.AutoMigrate, so this whole group runs once per database key.
+	// NativeDirectory 一次性迁移四张本地目录表。它们是主库的管理表，不涉及下面的
+	// 笔记/文件路径索引规则，因此跳过逐模型的预检分支。Dao.AutoMigrate 按模型 key
+	// 缓存成功结果，整组只会在每个库上执行一次。
+	if key == "NativeDirectory" {
+		for _, value := range []any{NativeDirMapping{}, NativeDirItem{}, NativeDirTask{}, NativeDirConflict{}} {
+			if err := autoMigrateModel(db, value); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	var value any
 	switch key {
 	case "AuthToken":

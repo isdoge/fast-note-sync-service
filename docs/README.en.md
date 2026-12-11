@@ -80,11 +80,17 @@ The following items have been removed in this independently maintained fork. **I
   * Adds 7 knowledge query tools: full-text search, broken links, orphan notes, tags, recent changes, list by prefix, and vault statistics; `note_list` and `file_list` support pagination.
   * Supports connecting to ChatGPT as a connector via the OpenAI Secure MCP Tunnel.
   * Writes and deletes support conditional commits: pass the `revision` you received when reading, and the change is rejected instead of overwritten if someone else has modified the content; also adds note history view / restore and folder listing tools.
+  * Administrators can turn the MCP endpoints on or off anytime under Settings → Extensions → MCP Service (`server.mcp-enabled`), applied immediately without restarting.
 * **🚀 REST API Support**:
   * Provides standard REST API interfaces to support programmatic CRUD operations on Obsidian notes (e.g., via automation scripts or AI assistant integrations).
   * For details, please refer to the [RESTful API Documentation](REST_API.md) or [OpenAPI Documentation](swagger.yaml).
   * Note and attachment writes and deletes support conditional commits (`baseRevision` / `baseHash`) to avoid overwriting concurrent modifications.
   * A token can query its own effective permissions (`GET /api/user/token-capabilities`), making it easier for clients to find out why a write is rejected.
+* **📁 Built-in Native Directory Sync & CLI**:
+  * Mirrors vaults into ordinary folders on the server with their original directory layout, so local scripts, tools, or static-site generators on the same host can read and write files directly without a separate sync client. Disabled by default; add allowed folders to `native-directory.allowed-roots` in `config.yaml` (and mount the host folder when using Docker), then enable it under Settings → Extensions → Native Directory / CLI.
+  * Supports "Read-only export" and "Bidirectional sync". Concurrent edits on both sides are recorded as conflicts for manual resolution instead of overwriting by modification time; includes mount checks and bulk-deletion protection, and removing a mapping keeps files on disk intact.
+  * Includes the `native-dir` CLI subcommand to manage mappings and conflicts, or read and write single notes and attachments by path over HTTP (no directory sync or folder mount needed).
+  * Includes a migration guide and online client check for moving from the legacy `FastNodeSync-CLI`; see [Native Directory & CLI documentation (Chinese)](/docs/native-directory.md).
 * **💻 Web Admin Panel**:
   * Built-in modern administration interface to easily create users, generate plugin configurations, and manage vaults and note content.
   * Supports WebGUI OIDC login. See the [OIDC login runbook](runbook/OIDC.en.md).
@@ -274,6 +280,7 @@ More documentation:
 - [Troubleshooting and error codes](/docs/runbook/troubleshooting.en.md)
 - [Remote deployment](/docs/runbook/remote-deploy.en.md)
 - [Publishing to a Firefly blog (loopback Git gateway)](/docs/runbook/firefly-blog.en.md)
+- [Built-in native directory & CLI (Chinese)](/docs/native-directory.md)
 
 ## 🌐 Nginx Reverse Proxy Example
 
@@ -286,6 +293,8 @@ FNS now natively supports **MCP (Model Context Protocol)** and provides both **S
 You can integrate FNS as an MCP server directly into compatible AI clients like Cherry Studio, Cursor, Claude Code, and hermes-agent. Once integrated, the AI will gain the ability to read and write your personal notes and attachments. In addition, all modifications made via MCP will be synchronized to your client devices in real-time via WebSocket.
 
 For OAuth-protected MCP deployments with Stytch, see [runbook/mcp-oauth-stytch.md](runbook/mcp-oauth-stytch.md) ([简体中文](runbook/mcp-oauth-stytch.zh-CN.md), [繁體中文](runbook/mcp-oauth-stytch.zh-TW.md)).
+
+Administrators can enable or disable MCP endpoints anytime in WebGUI under Settings → Extensions → MCP Service (`server.mcp-enabled`); changes apply immediately without restarting.
 
 ### Common Request Header Parameters
 

@@ -68,6 +68,7 @@ func registerAPIRoutes(r *gin.Engine, appContainer *app.App, wss *pkgapp.Websock
 		userCapabilityHandler := api_router.NewUserCapabilityHandler(appContainer)
 		shareBaseURLHandler := api_router.NewShareBaseURLHandler(appContainer)
 		cliUpgradeHandler := api_router.NewCLIUpgradeHandler(appContainer)
+		nativeDirHandler := api_router.NewNativeDirectoryHandler(appContainer, wss)
 
 		// No-auth WebGUI restricted routes
 		// 免认证但仅限 WebGUI 访问的路由组
@@ -182,6 +183,17 @@ func registerAPIRoutes(r *gin.Engine, appContainer *app.App, wss *pkgapp.Websock
 			// CLI 升级中转：需要已登录用户令牌以防未授权的代理滥用，但无需功能点。
 			auth.GET("/upgrade/cli", cliUpgradeHandler.CLI)
 
+			// Native-directory mirror API for the built-in CLI. It lives in the plain
+			// auth group because the CLI is not a WebGUI client; the handler still
+			// enforces the effective-administrator check.
+			// 内置 CLI 使用的本地目录镜像接口。CLI 不是 WebGUI 客户端，因此放在普通
+			// 鉴权组；处理器内部仍然强制生效管理员校验。
+			auth.GET("/cli/native-directories", nativeDirHandler.Overview)
+			auth.GET("/cli/native-directories/:id", nativeDirHandler.Get)
+			auth.POST("/cli/native-directories/:id/actions", nativeDirHandler.Action)
+			auth.GET("/cli/native-directories/:id/conflicts", nativeDirHandler.Conflicts)
+			auth.POST("/cli/native-directories/:id/conflicts/:conflictId/actions", nativeDirHandler.ResolveConflict)
+
 			auth.GET("/note", noteHandler.Get)
 			auth.POST("/note", noteHandler.CreateOrUpdate)
 			auth.DELETE("/note", noteHandler.Delete)
@@ -268,6 +280,8 @@ func registerAPIRoutes(r *gin.Engine, appContainer *app.App, wss *pkgapp.Websock
 				webguiGroup.POST("/admin/config/user_database/test", adminControlHandler.ValidateUserDatabaseConfig)
 				webguiGroup.GET("/admin/config/cloudflare", adminControlHandler.GetCloudflareConfig)
 				webguiGroup.POST("/admin/config/cloudflare", adminControlHandler.UpdateCloudflareConfig)
+				webguiGroup.GET("/admin/config/mcp", adminControlHandler.GetMCPConfig)
+				webguiGroup.POST("/admin/config/mcp", adminControlHandler.UpdateMCPConfig)
 				webguiGroup.GET("/admin/systeminfo", adminControlHandler.GetSystemInfo)
 				webguiGroup.GET("/admin/restart", adminControlHandler.Restart)
 				webguiGroup.GET("/admin/gc", adminControlHandler.GC)
@@ -286,6 +300,20 @@ func registerAPIRoutes(r *gin.Engine, appContainer *app.App, wss *pkgapp.Websock
 				// 不得踢连接。只读的在线客户端列表已移回普通鉴权组（handler
 				// 内部校验生效管理员），见上方注释。
 				webguiGroup.DELETE("/admin/ws_client/:traceId", adminControlHandler.KickWSClient)
+
+				// Native directory management routes
+				// 内置本地目录管理接口
+				webguiGroup.GET("/admin/native-directories", nativeDirHandler.Overview)
+				webguiGroup.POST("/admin/native-directories/settings", nativeDirHandler.UpdateSettings)
+				webguiGroup.POST("/admin/native-directories", nativeDirHandler.Create)
+				webguiGroup.GET("/admin/native-directories/vaults", nativeDirHandler.Vaults)
+				webguiGroup.GET("/admin/native-directories/migration-check", nativeDirHandler.MigrationCheck)
+				webguiGroup.GET("/admin/native-directories/:id", nativeDirHandler.Get)
+				webguiGroup.PUT("/admin/native-directories/:id", nativeDirHandler.Update)
+				webguiGroup.DELETE("/admin/native-directories/:id", nativeDirHandler.Delete)
+				webguiGroup.POST("/admin/native-directories/:id/actions", nativeDirHandler.Action)
+				webguiGroup.GET("/admin/native-directories/:id/conflicts", nativeDirHandler.Conflicts)
+				webguiGroup.POST("/admin/native-directories/:id/conflicts/:conflictId/actions", nativeDirHandler.ResolveConflict)
 
 				// Storage management routes
 				// 存储配置接口

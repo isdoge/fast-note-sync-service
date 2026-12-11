@@ -14,6 +14,9 @@ server:
   # 私有 HTTP 监听地址，主要用于监控/度量。留空则不开启。格式: :port
   # Private HTTP listen address, used for monitoring/metrics. Leave empty to disable. Format: :port
   private-http-listen: ""
+  # 是否启用 MCP 服务端点（/api/mcp 与 /api/mcp/sse），默认 true；修改为 false 会立即拒收 MCP 请求。
+  # Whether MCP service endpoints (/api/mcp and /api/mcp/sse) are enabled. Defaults to true.
+  mcp-enabled: true
   # SSE 保活心跳间隔（秒）
   # MCP SSE ping interval (seconds)
   mcp-sse-ping-interval: 30
@@ -611,3 +614,23 @@ attachment-static:
     # - ".jpeg"
     # - ".gif"
     # - ".pdf"
+
+# 内置本地目录同步配置
+# Built-in native directory synchronization configuration
+native-directory:
+  # 是否启用内置本地目录同步（默认关闭）
+  # Enable built-in native directory sync (disabled by default)
+  enabled: false
+  # 管理员显式允许挂载映射的宿主机/容器根路径列表（留空则无法创建映射）
+  # Explicit allowlist of root directories administrators may map (empty disables mapping creation)
+  allowed-roots: []
+  # 本地监听与服务端事件防抖秒数
+  # Debounce window in seconds for local watcher and server mutation events
+  debounce-seconds: 2
+  # 定期兜底全量对账周期（分钟）
+  # Periodic fallback full reconciliation interval in minutes
+  reconcile-interval-minutes: 10
+  # 批量删除护栏：单轮超过绝对数量或百分比任一阈值即暂停等待确认
+  # Deletion guard limits: pause if deletions exceed either items or percent in one cycle
+  max-deletions-per-cycle: 50
+  max-deletion-percent: 20

@@ -21,6 +21,7 @@
 | `read-timeout` | int 秒 | `60` | HTTP 读取超时。慢请求需要更长读取时间时调整。 |
 | `write-timeout` | int 秒 | `60` | HTTP 写入超时。 |
 | `private-http-listen` | string | 空，关闭 | 私有监控/度量监听地址；需要独立私有端口时设如 `:9090`。 |
+| `mcp-enabled` | bool | `true` | 是否启用 `/api/mcp` 与 `/api/mcp/sse`；可在 WebGUI「扩展 → MCP 服务」切换，保存后立即生效，无需重启。 |
 | `mcp-sse-ping-interval` | int 秒 | `30` | MCP SSE 保活间隔；SSE 链路需要不同心跳节奏时改。 |
 | `mcp-disable-localhost-protection` | bool | `false` | 关闭 MCP localhost DNS 重绑定保护。仅可信本机代理/Tunnel 保留公网 Host 且 MCP 不对不可信本地客户端开放时开启。 |
 | `webgui-port` | string | 空，关闭 | 独立 WebGUI 端口，如 `:9001`。 |
@@ -202,3 +203,16 @@ OIDC 配置同时支持历史顶层单 Provider 与 `providers[]`。两者共用
 | `is-enable` | bool | `false` | 免 Token 附件静态入口；有明确静态代理需求才开启。 |
 | `allowed-vaults` | map[string][]string | 空 | UID 到允许库名的白名单；未配置不会开启访问。 |
 | `allowed-types` | string[] | 空 | 允许的文件后缀白名单；未配置不会开启访问。 |
+
+### native-directory
+
+内置本地目录同步配置，完整生命周期、对账规则与 CLI 用法见 [内置本地目录文档](../native-directory.md)。
+
+| 键 | 类型 | 默认值 | 作用与修改场景 |
+| --- | --- | --- | --- |
+| `enabled` | bool | `false` | 全局总开关，默认关闭；可在 WebGUI「系统设置 → 扩展 → 本地目录 / CLI」切换并就地生效。 |
+| `allowed-roots` | string[] | `[]` | 允许创建映射的宿主机/容器根目录白名单；留空时不能创建映射，修改后需重启生效。 |
+| `reconcile-interval-minutes` | int 分钟 | `10` | 周期兜底全量对账间隔；填 `<= 0` 回退为 `10` 分钟。 |
+| `debounce-seconds` | int 秒 | `2` | 本地文件监听与服务端变更事件的合并防抖时长；填 `<= 0` 回退为 `2` 秒。 |
+| `max-deletions-per-cycle` | int | `50` | 批量删除保护绝对数量阈值；单轮超过则暂停映射等待确认，填 `<= 0` 回退为 `50`。 |
+| `max-deletion-percent` | int | `20` | 批量删除保护比例阈值（百分比）；单轮超过则暂停映射等待确认，填 `<= 0` 回退为 `20`。 |

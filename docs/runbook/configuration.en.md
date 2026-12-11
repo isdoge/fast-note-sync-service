@@ -21,6 +21,7 @@ This reference follows the 3.8.0 implementation in `internal/config/*.go`, `inte
 | `read-timeout` | int seconds | `60` | HTTP read timeout. |
 | `write-timeout` | int seconds | `60` | HTTP write timeout. |
 | `private-http-listen` | string | Empty, disabled | Private monitoring/metrics listener, for example `:9090`. |
+| `mcp-enabled` | bool | `true` | Enable `/api/mcp` and `/api/mcp/sse`; toggle in WebGUI under Extensions → MCP Service, applied immediately without restarting. |
 | `mcp-sse-ping-interval` | int seconds | `30` | MCP SSE keepalive interval. |
 | `mcp-disable-localhost-protection` | bool | `false` | Disable MCP localhost DNS-rebinding protection only for a trusted local proxy/Tunnel preserving the public Host, when MCP is not exposed to untrusted local clients. |
 | `webgui-port` | string | Empty, disabled | Independent WebGUI listener, for example `:9001`. |
@@ -202,3 +203,16 @@ OIDC supports legacy top-level single-provider keys and `providers[]`. Shared ke
 | `is-enable` | bool | `false` | Token-free static attachment entry; enable only for an explicit static-proxy requirement. |
 | `allowed-vaults` | map[string][]string | Empty | UID-to-vault allowlist; access remains disabled without it. |
 | `allowed-types` | string[] | Empty | Allowed file extensions; access remains disabled without it. |
+
+### native-directory
+
+Built-in native directory sync settings. See [docs/native-directory.md](../native-directory.md) (Chinese) for the full lifecycle, reconciliation rules, and CLI usage.
+
+| Key | Type | Default | Purpose and when to change |
+| --- | --- | --- | --- |
+| `enabled` | bool | `false` | Global master switch, disabled by default; can be toggled in WebGUI under Settings → Extensions → Native Directory / CLI and applies in place. |
+| `allowed-roots` | string[] | `[]` | Allowlist of host/container root directories where mappings may be created; empty disables mapping creation, changes require a restart. |
+| `reconcile-interval-minutes` | int minutes | `10` | Periodic fallback full-reconciliation interval; values `<= 0` fall back to `10` minutes. |
+| `debounce-seconds` | int seconds | `2` | Debounce window coalescing local watcher and server mutation events; values `<= 0` fall back to `2` seconds. |
+| `max-deletions-per-cycle` | int | `50` | Bulk-deletion guard item limit; pauses the mapping for confirmation when exceeded in one cycle, values `<= 0` fall back to `50`. |
+| `max-deletion-percent` | int | `20` | Bulk-deletion guard percentage limit; pauses the mapping for confirmation when exceeded in one cycle, values `<= 0` fall back to `20`. |

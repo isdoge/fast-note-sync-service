@@ -69,6 +69,8 @@ func TestFileService_Rename_PrefersLiveRowOverTombstone(t *testing.T) {
 	folderSvc := new(servicemocks.MockFolderService)
 
 	vaultSvc.On("MustGetID", mock.Anything, int64(1), "vault").Return(int64(1), nil)
+	vaultSvc.On("UpdateFileStats", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+	fileRepo.On("CountSizeSum", mock.Anything, int64(1), int64(1)).Return(&domain.CountSizeResult{}, nil).Maybe()
 	// 新路径无记录
 	fileRepo.On("GetByPathHashAndPath", mock.Anything, "newh", mock.Anything, int64(1), int64(1)).
 		Return(nil, gorm.ErrRecordNotFound)
@@ -125,6 +127,8 @@ func TestFileService_Rename_ReverseMoveBackToOwnRow(t *testing.T) {
 	folderSvc := new(servicemocks.MockFolderService)
 
 	vaultSvc.On("MustGetID", mock.Anything, int64(1), "vault").Return(int64(1), nil)
+	vaultSvc.On("UpdateFileStats", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+	fileRepo.On("CountSizeSum", mock.Anything, int64(1), int64(1)).Return(&domain.CountSizeResult{}, nil).Maybe()
 
 	live := fileLiveRowFixture()
 	tombstoneAtNew := &domain.File{

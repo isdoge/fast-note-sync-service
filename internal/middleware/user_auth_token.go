@@ -584,6 +584,24 @@ func restRouteFunction(path, method string, isRead bool) (string, *code.Code) {
 	case path == "/api/admin/upgrade":
 		return "config_w", nil
 
+	// ---------------- Native directory CLI mirror ----------------
+	// The /api/cli/native-directories routes control admin-scoped directory
+	// mappings: they can expose vault content on the host and write notes/files
+	// back through the service chain. They stay in the plain auth group so the
+	// built-in CLI can use a login/admin token, but they must not be reachable
+	// by note/file-only restricted tokens. Classify them as config read/write;
+	// the handler additionally requires the effective administrator. This is not
+	// a public whitelist: unknown paths below still fail closed.
+	// /api/cli/native-directories 控制管理员级目录映射，可能把库内容暴露到主机
+	// 并写回笔记/附件。它留在普通鉴权组以便内置 CLI 使用登录/管理员令牌，但
+	// 只有 note/file 权限的受限令牌不得访问；这里按配置读写归类，handler 还会
+	// 校验生效管理员。这不是公开白名单，其他未归类路径仍然拒绝。
+	case strings.HasPrefix(path, "/api/cli/native-directories"):
+		if isRead {
+			return "config_r", nil
+		}
+		return "config_w", nil
+
 	// ---------------- WebGUI group ----------------
 	// Routes mounted under the WebGUI group are additionally guarded by
 	// RequireWebGUI (login token + webgui client) and, for admin routes, the
