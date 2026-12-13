@@ -1,5 +1,9 @@
 # Fast Note Sync Service - REST API Documentation
 
+> [!TIP]
+> - **For users**: This file is a full HTTP API reference. If you do not want to craft requests or scripts by hand, share this document along with your server URL and goal with an AI assistant to generate or run the calls for you.
+> - **For AI assistants**: Check a token's effective permissions via `GET /api/user/token-capabilities` before writing; prefer conditional writes and deletes using `baseRevision` / `baseHash` to avoid overwriting concurrent edits; never print, log, or commit raw API tokens; confirm with the user before calling destructive endpoints (`DELETE`, purge, or admin configuration writes).
+
 This document is generated from `swagger.json` and provides the latest API definitions.
 
 ---

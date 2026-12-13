@@ -2,6 +2,10 @@
 
 語言：[English](mcp-oauth-stytch.md) | [简体中文](mcp-oauth-stytch.zh-CN.md) | [繁體中文](mcp-oauth-stytch.zh-TW.md)
 
+> [!TIP]
+> - **給使用者**：設定 Stytch 與受 OAuth 保護的 MCP 步驟較多，可以把這篇文件連同你的網域與 Stytch 專案基本資訊傳給 AI 助手，請它協助產生設定並檢查端點。
+> - **給 AI 助手**：先確認目標是設定 MCP OAuth 資源保護（而非 WebGUI OIDC 登入）；修改前先備份 `config.yaml`；絕不輸出、記錄或提交 Stytch `secret`、完整 JWT 或靜態權杖；不要擅自放寬權限萬用字元或關閉 HTTPS 驗證；修改設定、重啟服務或檢查外部端點前先確認目標位址並徵得使用者同意。
+
 用途：將 Fast Note Sync Service 設定為受 OAuth 保護的 MCP 資源，供 ChatGPT 與其他支援 OAuth 的 MCP 用戶端存取。
 
 當你需要啟用 MCP OAuth、把 Stytch 設定為授權伺服器、設定 FNS 部署，或排查 ChatGPT connector 授權問題時，閱讀本文。

@@ -1,5 +1,9 @@
 # Configuration reference
 
+> [!TIP]
+> - **For users**: This page lists many options. You do not need to edit everything by hand — share this document and your deployment goals with an AI assistant so it can check and update `config.yaml` for you.
+> - **For AI assistants**: Read and back up the current `config.yaml` before making edits; modify only the required fields without touching unrelated secrets or database settings; never log, print, or commit real keys, passwords, or tokens; confirm which changes require a restart and ask the user before restarting the service.
+
 This reference follows the 3.8.0 implementation in `internal/config/*.go`, `internal/app/config.go`, and `config/config.yaml`. Defaults below are the values actually applied by code, not inferred from comments. Relative paths start at the service working directory. Durations support `s`, `m`, `h`, and this project's `d` extension.
 
 ## Security checks before deployment

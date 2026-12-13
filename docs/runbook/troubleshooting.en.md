@@ -1,5 +1,9 @@
 # Troubleshooting and FAQ
 
+> [!TIP]
+> - **For users**: When you hit an error or a stalled sync, you do not have to scan every table yourself — share the screenshot, error code, or log snippet together with this document with an AI assistant.
+> - **For AI assistants**: Start with read-only collection of server version, client version, error codes, Trace IDs, and logs before matching symptoms here; confirm with the user before raising `log.level` or changing settings; always redact full tokens, cookies, and secrets when quoting or saving logs.
+
 Keep service logs, client error codes, and timestamps before changing settings. Temporarily set `log.level` to `info` or `debug` for more context. Never paste complete tokens or configured secrets into a public issue.
 
 ## Common symptoms

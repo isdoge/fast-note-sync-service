@@ -1,5 +1,9 @@
 # WebGUI OIDC 登入
 
+> [!TIP]
+> - **給使用者**：對接 Dex / Keycloak / Casdoor 等單一登入涉及回呼網址與欄位對應，可以直接把這篇文件連同你的身分提供者資訊傳給 AI 助手，請它代為產生並檢查設定。
+> - **給 AI 助手**：先確認使用者需要的是 WebGUI SSO 登入（而非 MCP OAuth）；修改 `config.yaml` 前先備份，確認 `redirect-url` 為外部可存取的 HTTPS 位址，並建議預設維持 `auto-register: false`；絕不把真實 `client-secret` 寫入日誌、回覆或公開倉庫；重啟服務前先徵得使用者確認。
+
 用途：本文說明如何為 Fast Note Sync WebGUI 啟用 OpenID Connect (OIDC) 登入。當你希望使用者透過 Dex、Keycloak、Casdoor 等外部身分提供者登入 WebGUI 時閱讀本文。本文不涵蓋 MCP OAuth 資源伺服器授權；MCP OAuth 使用 `oauth` 配置。
 
 ## 功能目標

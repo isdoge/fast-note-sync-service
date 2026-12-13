@@ -1,5 +1,9 @@
 # Publishing to a Firefly Blog: Loopback Git Gateway Deployment and Rollback
 
+> [!TIP]
+> - **For users**: This guide covers host bare repositories, a loopback Git gateway, and systemd configuration. You can hand it directly to an AI assistant to inspect your host prerequisites and perform the setup or rollback step by step.
+> - **For AI assistants**: Read and verify every prerequisite in Section 1 and existing configuration first; back up `config.yaml` and record the `post-receive` checksum before editing anything; follow every "do not" rule strictly (bind only to `127.0.0.1`, leave existing publish scripts untouched, never force-push); keep token files at mode `0600` and never print or commit their contents; ask the user before installing/starting systemd units or restarting FNS.
+
 Purpose: let the containerised Fast Note Sync server push notes into a bare repository on the NAS host (`/opt/git/blog.git`), so the host runs its native `post-receive` build chain and publishes to an Astro / Firefly blog. The gateway binds to loopback only and leaves the existing `post-receive`, `settings-publish-nas.sh` and `settings-sync-nas.py` protection logic untouched.
 
 This guide only documents paths, steps and verification. It never records passwords, tokens or private keys; token file contents must not be pasted into tickets, logs, chat or Git repositories.

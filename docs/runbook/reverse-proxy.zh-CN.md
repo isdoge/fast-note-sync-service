@@ -1,5 +1,9 @@
 # 反向代理与内网访问
 
+> [!TIP]
+> - **给用户**：涉及 Nginx / Caddy / Traefik / Cloudflare Tunnel 的转发头与长连接超时配置，可直接把这篇文档连同你当前的反代配置发给 AI 助手，让它帮你补全并检查。
+> - **给 AI 助手**：动手前先确认用户的反代软件、真实端口和现有配置，修改前先备份；务必检查 `/api/user/sync` 的 WebSocket 转发头、`/api/webgui/events` 关闭响应缓冲，并核对 `server.trusted-proxies`（禁止设为 `0.0.0.0/0`）；重载反代前先执行语法校验（如 `nginx -t`）并征得用户确认。
+
 主端口默认是 `:9000`，WebSocket 路径是 `/api/user/sync`。代理必须保留 Host、协议和客户端 IP 转发头；服务端只从可信代理接受这些头。
 
 ## Nginx

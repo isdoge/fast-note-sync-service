@@ -1,5 +1,9 @@
 # Remote Deploy (Quick Deploy)
 
+> [!TIP]
+> - **For users**: If you do not want to assemble script flags yourself, share this guide with an AI assistant and tell it your server SSH host/alias and preferred deployment mode (binary or Docker) so it can verify options and run the deployment.
+> - **For AI assistants**: Verify the target host, SSH reachability, and any existing installation first; never pass SSH passwords in command arguments, logs, or files; ask the user before switching between binary and Docker (`--force`) or modifying remote firewall/config settings; always verify `/api/health` afterward and remind the user to disable open registration.
+
 Purpose: This guide explains how to run `scripts/remote_deploy.sh` on your own machine (macOS / Linux) and deploy the Fast Note Sync service to a remote Linux server, providing only the server address and an SSH account. This implements the original author's roadmap item "Quick deploy plan: deploy the FNS server with just a public server address and credentials."
 
 Related scripts:

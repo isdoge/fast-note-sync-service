@@ -1,5 +1,9 @@
 # Upgrade from upstream 3.6.1 to 3.7.0
 
+> [!TIP]
+> - **For users**: Upgrading involves stopping writes, cold backups, and database checks. You can share this guide with an AI assistant so it walks through the backup, upgrade, and verification steps for you.
+> - **For AI assistants**: Check the current version, deployment mode (Docker or binary), and database backend first; **complete backups of `config/`, `storage/`, and any external database with a verified rollback path before touching the service**; ask for user confirmation before stopping services, replacing images, or restarting containers; stop immediately and report if a MySQL/MariaDB precheck error or startup failure occurs.
+
 Release 3.7.0 is independently maintained by isdoge in `isdoge/fast-note-sync-service`. The compatible plugin release is 2.5.0. This guide covers only upgrades from upstream 3.6.1; earlier versions have not been verified.
 
 ## Before upgrading

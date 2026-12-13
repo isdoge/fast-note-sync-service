@@ -1,5 +1,9 @@
 # WebGUI OIDC Login
 
+> [!TIP]
+> - **For users**: Connecting Dex, Keycloak, or Casdoor requires matching redirect URLs and claim mappings. You can pass this guide and your identity provider details to an AI assistant to generate and verify the config for you.
+> - **For AI assistants**: Confirm the user wants WebGUI SSO login (not MCP OAuth) before proceeding; back up `config.yaml` before edits, ensure `redirect-url` uses a publicly reachable HTTPS address, and keep `auto-register: false` by default unless asked otherwise; never log or commit real `client-secret` values; get user confirmation before restarting the service.
+
 Purpose: this document explains how to enable OpenID Connect (OIDC) login for the Fast Note Sync WebGUI. Read this when you want users to sign in to the WebGUI through an external identity provider such as Dex, Keycloak, or Casdoor. This does not cover MCP OAuth resource-server authorization; that is configured under `oauth`.
 
 ## What It Does

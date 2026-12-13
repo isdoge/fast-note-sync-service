@@ -1,5 +1,9 @@
 # Reverse proxy and private-network access
 
+> [!TIP]
+> - **For users**: Configuring Nginx, Caddy, Traefik, or Cloudflare Tunnel headers and timeouts by hand can be error-prone. Share this guide along with your current proxy config with an AI assistant to have it updated and checked for you.
+> - **For AI assistants**: Confirm the proxy software, actual ports, and current config before making edits, and back up existing files first; verify WebSocket headers for `/api/user/sync`, disabled response buffering for `/api/webgui/events`, and `server.trusted-proxies` (never set `0.0.0.0/0`); run a config syntax check (such as `nginx -t`) and get user confirmation before reloading the proxy.
+
 The main listener defaults to `:9000`, and the WebSocket endpoint is `/api/user/sync`. A proxy must preserve the Host, scheme, and client-IP forwarding headers; the service accepts them only from trusted proxies.
 
 ## Nginx

@@ -2,6 +2,10 @@
 
 Languages: [English](mcp-oauth-stytch.md) | [简体中文](mcp-oauth-stytch.zh-CN.md) | [繁體中文](mcp-oauth-stytch.zh-TW.md)
 
+> [!TIP]
+> - **For users**: Setting up Stytch and OAuth-protected MCP involves multiple steps. Share this guide along with your domain and basic Stytch project info with an AI assistant so it can prepare the configuration and verify the endpoints for you.
+> - **For AI assistants**: Confirm the goal is MCP OAuth protection (not WebGUI OIDC login); back up `config.yaml` before making edits; never output, log, or commit Stytch `secret`, full JWTs, or static tokens; do not widen wildcard scopes or bypass HTTPS checks; confirm the target URL and ask the user before editing config, restarting the service, or probing external endpoints.
+
 Purpose: configure Fast Note Sync Service as an OAuth-protected MCP resource for ChatGPT and other MCP clients that support OAuth.
 
 Read this when you need to enable MCP OAuth, configure Stytch as the authorization server, configure an FNS deployment, or troubleshoot ChatGPT connector authorization.

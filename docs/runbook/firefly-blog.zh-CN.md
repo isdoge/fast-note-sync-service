@@ -1,5 +1,9 @@
 # 对接 Firefly 博客：回环 Git 网关部署与回滚
 
+> [!TIP]
+> - **给用户**：这篇文档涉及宿主机 bare 仓库、回环 Git 网关和 systemd 服务配置，可以直接把它发给 AI 助手，让它先核对宿主机环境并按步骤部署或回滚。
+> - **给 AI 助手**：先逐项只读核对第 1 节前置条件与现有配置；改动前先备份 `config.yaml` 并记录 `post-receive` 校验值；严格遵守「不要做的事」（仅绑定 `127.0.0.1`、不改动原有发布脚本、不使用强制推送）；令牌文件保持 `0600` 权限且绝不打印或提交其内容；安装/启停 systemd 服务与重启 FNS 前先征得用户确认。
+
 用途：让容器内的 Fast Note Sync 服务端把笔记推送到 NAS 宿主机上的 bare 仓库 `/opt/git/blog.git`，由宿主机原生触发 `post-receive` 构建链，最终发布到 Astro / Firefly 博客。网关只监听回环地址，不改变现有 `post-receive`、`settings-publish-nas.sh` 与 `settings-sync-nas.py` 的保护逻辑。
 
 本文只写路径、步骤与校验方法，不记录任何密码、令牌或私钥内容；令牌文件内容不得粘贴到工单、日志、聊天或 Git 仓库。
