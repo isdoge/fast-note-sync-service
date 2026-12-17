@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
+	"sync"
 )
 
 // lang type, used to store English and Chinese text
@@ -14,21 +16,39 @@ type lang struct {
 }
 
 // Default language is English // 默认语言为英文
-var lng = "en"
+var (
+	lngMu sync.RWMutex
+	lng   = "en"
+)
 
 const FALLBACK_LNG = "en"
+
+// NormalizeLang normalizes incoming language tags (e.g. "zh-CN", "zh", "zh-TW") to supported code keys.
+// NormalizeLang 将传入的语言标签（如 "zh-CN"、"zh"、"zh-TW"）规范化为受支持的消息语言键。
+func NormalizeLang(language string) string {
+	normalized := strings.ToLower(strings.TrimSpace(strings.ReplaceAll(language, "-", "_")))
+	switch {
+	case normalized == "zh" || strings.HasPrefix(normalized, "zh_"):
+		return "zh_cn"
+	case strings.HasPrefix(normalized, "en_"):
+		return "en"
+	default:
+		return normalized
+	}
+}
 
 // GetMessage method returns the corresponding message according to the passed language
 // GetMessage 方法根据传入的语言返回相应的消息
 func (l lang) GetMessage() string {
-	return l.GetMessageIn(lng)
+	return l.GetMessageIn(GetGlobalDefaultLang())
 }
 
 // GetMessageIn returns the corresponding message according to the specified language
 // GetMessageIn 根据指定的语言返回相应的消息
 func (l lang) GetMessageIn(language string) string {
+	language = NormalizeLang(language)
 	if language == "" {
-		language = lng
+		language = GetGlobalDefaultLang()
 	}
 	if language == "" {
 		language = FALLBACK_LNG
@@ -73,6 +93,7 @@ func GetSupportedLanguages() []string {
 // SetGlobalDefaultLang sets the global default language
 // 设置全局默认语言
 func SetGlobalDefaultLang(language string) error {
+	language = NormalizeLang(language)
 	// Supported language list
 	// 支持的语言列表
 	supportedLanguages := GetSupportedLanguages()
@@ -86,6 +107,8 @@ func SetGlobalDefaultLang(language string) error {
 			break
 		}
 	}
+	lngMu.Lock()
+	defer lngMu.Unlock()
 	// If the language is valid, set the global language
 	// 如果语言有效，设置全局语言
 	if isValidLang {
@@ -101,5 +124,7 @@ func SetGlobalDefaultLang(language string) error {
 // GetGlobalDefaultLang gets the global default language
 // 设置全局默认语言
 func GetGlobalDefaultLang() string {
+	lngMu.RLock()
+	defer lngMu.RUnlock()
 	return lng
 }
