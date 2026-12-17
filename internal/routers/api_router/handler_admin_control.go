@@ -89,7 +89,8 @@ func (h *AdminControlHandler) CheckAdmin(c *gin.Context) {
 	isAdmin := requireEffectiveAdmin(c.Request.Context(), h.App, uid)
 
 	response.ToResponse(code.Success.WithData(dto.AdminCheckResponse{
-		IsAdmin: isAdmin,
+		IsAdmin:     isAdmin,
+		InContainer: isAdmin && runningInContainer(),
 	}))
 }
 

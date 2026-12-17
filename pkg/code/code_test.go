@@ -2,6 +2,7 @@ package code
 
 import (
 	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -116,4 +117,37 @@ func TestCode_Is(t *testing.T) {
 	assert.ErrorIs(t, c1.WithData("data"), c1)
 	assert.NotErrorIs(t, c1, c2)
 	assert.NotErrorIs(t, c1.WithDetails("detail"), c2)
+}
+
+func TestNormalizeLangAndConcurrentDefaultLang(t *testing.T) {
+	orig := GetGlobalDefaultLang()
+	defer func() { _ = SetGlobalDefaultLang(orig) }()
+
+	assert.Equal(t, "zh_cn", NormalizeLang("zh-CN"))
+	assert.Equal(t, "zh_cn", NormalizeLang("zh-cn"))
+	assert.Equal(t, "zh_cn", NormalizeLang("zh"))
+	assert.Equal(t, "zh_cn", NormalizeLang("zh-TW"))
+	assert.Equal(t, "en", NormalizeLang("en-GB"))
+
+	assert.Equal(t, zh_cn_messages[540], ErrorUpgradeInContainer.MsgIn("zh-cn"))
+	assert.Equal(t, zh_cn_messages[540], ErrorUpgradeInContainer.MsgIn("zh"))
+	assert.Equal(t, en_messages[540], ErrorUpgradeInContainer.MsgIn("en"))
+
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			for j := 0; j < 50; j++ {
+				if (idx+j)%2 == 0 {
+					_ = SetGlobalDefaultLang("zh-CN")
+				} else {
+					_ = SetGlobalDefaultLang("en")
+				}
+				_ = GetGlobalDefaultLang()
+				_ = ErrorUpgradeInContainer.Msg()
+			}
+		}(i)
+	}
+	wg.Wait()
 }

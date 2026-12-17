@@ -13,7 +13,8 @@ type AdminWebGUIConfig struct {
 // AdminCheckResponse Admin check response structure
 // AdminCheckResponse 管理员权限检查响应结构
 type AdminCheckResponse struct {
-	IsAdmin bool `json:"isAdmin"` // Whether have admin privileges // 是否具有管理员权限
+	IsAdmin     bool `json:"isAdmin"`     // Whether have admin privileges // 是否具有管理员权限
+	InContainer bool `json:"inContainer"` // Whether server runs in a container (only populated for admins) // 服务端是否运行在容器中（仅管理员返回）
 }
 
 // AdminConfig Admin configuration structure (admin interface)

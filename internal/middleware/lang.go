@@ -1,8 +1,6 @@
 package middleware
 
 import (
-	"strings"
-
 	"github.com/haierkeys/fast-note-sync-service/pkg/code"
 
 	"github.com/gin-gonic/gin"
@@ -23,18 +21,20 @@ func LangWithTranslator(uni *ut.UniversalTranslator) gin.HandlerFunc {
 			lang = s
 		}
 
-		lang = strings.ToLower(strings.ReplaceAll(lang, "-", "_"))
+		lang = code.NormalizeLang(lang)
 
-		trans, found := uni.GetTranslator(lang)
+		if uni != nil {
+			trans, found := uni.GetTranslator(lang)
 
-		if found {
-			c.Set("trans", trans)
-		} else {
-			trans, _ := uni.GetTranslator("en")
-			c.Set("trans", trans)
+			if found {
+				c.Set("trans", trans)
+			} else {
+				trans, _ := uni.GetTranslator("en")
+				c.Set("trans", trans)
+			}
 		}
 
-		code.SetGlobalDefaultLang(lang)
+		_ = code.SetGlobalDefaultLang(lang)
 		c.Set("lang", lang)
 
 		c.Next()
