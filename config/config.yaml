@@ -115,6 +115,14 @@ app:
   # entry points. Defaults to true; when disabled, behavior matches older versions and
   # junk files sync as usual. Existing junk entries stay readable and deletable.
   sync-exclude-system-junk: true
+  # 运行在 Docker/Podman 容器中时是否允许在网页端或插件内一键原地升级服务端程序，默认 true。
+  # 开启时可直接替换容器内程序并原地重启（容器与宿主机日常重启仍保持新版；后续重建容器前请同步更新镜像版本号）。
+  # 设为 false 时拒绝容器内原地升级并返回错误码 540。
+  # Whether to allow one-click in-place binary upgrade from WebGUI or the Obsidian plugin when
+  # running inside a Docker/Podman container. Defaults to true (survives normal container/host
+  # restarts; remember to update the image tag before recreating the container). Set to false to
+  # block container in-place upgrades with error code 540.
+  container-in-place-upgrade: true
   # 上行同步流水线窗口大小（0 = 禁用窗口，退回逐批 stop-and-wait，作为运行时回滚开关）
   # Upload sync pipeline window size (0 = disable window, fall back to per-batch stop-and-wait; runtime rollback switch)
   pipeline-window-up: 8

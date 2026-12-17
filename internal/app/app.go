@@ -206,6 +206,10 @@ func (a *App) ApplyConfigFileReload(next *AppConfig) bool {
 	nextMCPEnabled := next.Server.MCPEnabledValue()
 	nextMCPEnabledCopy := nextMCPEnabled
 	a.config.Server.MCPEnabled = &nextMCPEnabledCopy
+	previousContainerUpgrade := a.config.App.ContainerInPlaceUpgradeEnabled()
+	nextContainerUpgrade := next.App.ContainerInPlaceUpgradeEnabled()
+	nextContainerUpgradeCopy := nextContainerUpgrade
+	a.config.App.ContainerInPlaceUpgrade = &nextContainerUpgradeCopy
 	a.configHotFingerprint = hot
 	a.configMu.Unlock()
 
@@ -229,7 +233,23 @@ func (a *App) ApplyConfigFileReload(next *AppConfig) bool {
 			zap.String("field", "server.mcp-enabled"),
 			zap.Bool("value", nextMCPEnabled))
 	}
+	if previousContainerUpgrade != nextContainerUpgrade {
+		a.logger.Info("config reload applied without restart",
+			zap.String("field", "app.container-in-place-upgrade"),
+			zap.Bool("value", nextContainerUpgrade))
+	}
 	return false
+}
+
+// IsContainerInPlaceUpgradeEnabled reports whether in-place upgrade inside a container is enabled.
+// IsContainerInPlaceUpgradeEnabled 返回容器内原地升级当前是否处于允许状态。
+func (a *App) IsContainerInPlaceUpgradeEnabled() bool {
+	if a == nil || a.config == nil {
+		return true
+	}
+	a.configMu.Lock()
+	defer a.configMu.Unlock()
+	return a.config.App.ContainerInPlaceUpgradeEnabled()
 }
 
 // IsMCPEnabled reports whether the MCP service endpoints are currently enabled.

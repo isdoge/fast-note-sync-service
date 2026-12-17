@@ -96,6 +96,26 @@ func TestLoadConfigSyncExcludeSystemJunkDefaultAndOverride(t *testing.T) {
 	require.True(t, config.AppSettings{}.SyncExcludeSystemJunkEnabled())
 }
 
+func TestLoadConfigContainerInPlaceUpgradeDefaultAndOverride(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(configPath, []byte("app:\n  container-in-place-upgrade: false\n"), 0644))
+
+	cfg, _, err := LoadConfig(configPath)
+	require.NoError(t, err)
+	require.NotNil(t, cfg.App.ContainerInPlaceUpgrade)
+	require.False(t, *cfg.App.ContainerInPlaceUpgrade)
+	require.False(t, cfg.App.ContainerInPlaceUpgradeEnabled())
+
+	require.NoError(t, os.WriteFile(configPath, []byte("app: {}\n"), 0644))
+	cfg, _, err = LoadConfig(configPath)
+	require.NoError(t, err)
+	require.NotNil(t, cfg.App.ContainerInPlaceUpgrade)
+	require.True(t, *cfg.App.ContainerInPlaceUpgrade)
+	require.True(t, cfg.App.ContainerInPlaceUpgradeEnabled())
+
+	require.True(t, config.AppSettings{}.ContainerInPlaceUpgradeEnabled())
+}
+
 func TestLoadConfigGitAllowedPrivateHosts(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "config.yaml")
 	err := os.WriteFile(configPath, []byte(`git:
