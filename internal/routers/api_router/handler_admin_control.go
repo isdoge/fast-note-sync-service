@@ -87,10 +87,13 @@ func (h *AdminControlHandler) CheckAdmin(c *gin.Context) {
 	// AdminUID == 0 时回退为“现存最小 UID 的用户是管理员”
 	// （见 effectiveAdminUID），不再对任何登录用户都返回 true。
 	isAdmin := requireEffectiveAdmin(c.Request.Context(), h.App, uid)
+	inContainer := isAdmin && runningInContainer()
+	upgradeDisabled := inContainer && !h.App.IsContainerInPlaceUpgradeEnabled()
 
 	response.ToResponse(code.Success.WithData(dto.AdminCheckResponse{
-		IsAdmin:     isAdmin,
-		InContainer: isAdmin && runningInContainer(),
+		IsAdmin:         isAdmin,
+		InContainer:     inContainer,
+		UpgradeDisabled: upgradeDisabled,
 	}))
 }
 
@@ -1282,13 +1285,16 @@ func (h *AdminControlHandler) Upgrade(c *gin.Context) {
 		}
 	}
 
-	// In a container the binary belongs to the image: replacing it is lost on the next
-	// recreate and skips the deployment's own backup step, so ask for an image update instead.
-	// 容器内程序属于镜像，原地替换会在重建容器后丢失，也绕过部署侧的备份，改为提示更新镜像。
+	// In a container, in-place upgrade is allowed by default (restoring upstream one-click
+	// upgrade UX) unless app.container-in-place-upgrade is explicitly set to false.
+	// 容器内默认允许原地升级（保持原版一键升级体验）；仅当显式配置 app.container-in-place-upgrade: false 时拒绝。
 	if runningInContainer() {
-		h.App.Logger().Warn("apiRouter.AdminControl.Upgrade refused: running in a container")
-		response.ToResponse(code.ErrorUpgradeInContainer)
-		return
+		if !h.App.IsContainerInPlaceUpgradeEnabled() {
+			h.App.Logger().Warn("apiRouter.AdminControl.Upgrade refused: container-in-place-upgrade is disabled")
+			response.ToResponse(code.ErrorUpgradeInContainer)
+			return
+		}
+		h.App.Logger().Info("apiRouter.AdminControl.Upgrade running in container: proceeding with in-place binary upgrade; remember to sync the image tag before recreating the container")
 	}
 
 	if !upgradeMu.TryLock() {
@@ -1567,6 +1573,7 @@ func (h *AdminControlHandler) downloadFile(ctx context.Context, url string, dest
 	client := &http.Client{
 		Timeout: upgradeDownloadTimeout,
 		Transport: &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
 			TLSHandshakeTimeout:   30 * time.Second,
 			ResponseHeaderTimeout: 60 * time.Second,
 			IdleConnTimeout:       90 * time.Second,

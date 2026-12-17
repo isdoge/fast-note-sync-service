@@ -134,3 +134,19 @@ func TestApplyConfigFileReload_MCPEnabledIsHot(t *testing.T) {
 	require.False(t, a.ApplyConfigFileReload(enabledCfg))
 	require.True(t, a.IsMCPEnabled())
 }
+
+func TestApplyConfigFileReload_ContainerInPlaceUpgradeIsHot(t *testing.T) {
+	base := loadConfigForReload(t, "app: {}\n")
+	disabledCfg := loadConfigForReload(t, "app:\n  container-in-place-upgrade: false\n")
+	enabledCfg := loadConfigForReload(t, "app:\n  container-in-place-upgrade: true\n")
+
+	a := &App{Infra: &Infra{config: base, logger: zap.NewNop()}}
+	require.NoError(t, a.captureConfigFingerprint(base))
+	require.True(t, a.IsContainerInPlaceUpgradeEnabled())
+
+	require.False(t, a.ApplyConfigFileReload(disabledCfg))
+	require.False(t, a.IsContainerInPlaceUpgradeEnabled())
+
+	require.False(t, a.ApplyConfigFileReload(enabledCfg))
+	require.True(t, a.IsContainerInPlaceUpgradeEnabled())
+}

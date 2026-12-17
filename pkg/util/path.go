@@ -3,11 +3,13 @@
 package util
 
 import (
+	"errors"
 	"io"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -251,7 +253,8 @@ func MoveFile(src, dst string) error {
 	// On Windows, this might also show up differently or Rename might fail cross-vol
 	// We fallback to Copy + Remove for any error to be safe, or we can check error string
 	// On Linux, EXDEV error message contains "invalid cross-device link"
-	if strings.Contains(err.Error(), "invalid cross-device link") ||
+	if errors.Is(err, syscall.EXDEV) ||
+		strings.Contains(err.Error(), "invalid cross-device link") ||
 		strings.Contains(strings.ToLower(err.Error()), "cross-device") {
 		// Copy file content
 		if copyErr := CopyFile(src, dst); copyErr != nil {

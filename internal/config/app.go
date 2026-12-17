@@ -105,6 +105,16 @@ type AppSettings struct {
 	// 会被静默覆盖回 true。
 	SyncExcludeSystemJunk *bool `yaml:"sync-exclude-system-junk" default:"true"`
 
+	// ContainerInPlaceUpgrade controls whether /api/admin/upgrade may replace the binary
+	// in place when running inside Docker/Podman. Defaults to true so one-click upgrade
+	// from WebGUI / Obsidian works out of the box (survives container/host restarts; update
+	// the image tag before recreating the container). Set to false for strict immutable
+	// container deployments (returns 540). MUST be *bool so explicit false is preserved.
+	// ContainerInPlaceUpgrade 控制运行在 Docker/Podman 容器中时是否允许通过 /api/admin/upgrade
+	// 原地替换程序重启。默认 true，使网页端与插件的一键升级开箱可用（容器与宿主机常规重启均保持新版；
+	// 后续重建容器前需同步更新镜像标签）。设为 false 时拒绝原地升级并返回 540。必须用 *bool。
+	ContainerInPlaceUpgrade *bool `yaml:"container-in-place-upgrade" default:"true"`
+
 	// PipelineWindowUp negotiated upload sliding-window size for pv>=2 connections; 0 disables
 	// the window (stop-and-wait, same as pre-3.6.0 behavior — this is the runtime rollback
 	// switch). Read sites clamp to [0,32]. MUST be *int, not int: LoadConfig runs defaults.Set
@@ -149,6 +159,16 @@ func (a AppSettings) SyncExcludeSystemJunkEnabled() bool {
 		return true
 	}
 	return *a.SyncExcludeSystemJunk
+}
+
+// ContainerInPlaceUpgradeEnabled reports whether in-place binary upgrade is permitted
+// inside a container. A nil pointer falls back to true defensively.
+// ContainerInPlaceUpgradeEnabled 返回容器环境下是否允许原地升级程序；nil 指针防御性回退为 true。
+func (a AppSettings) ContainerInPlaceUpgradeEnabled() bool {
+	if a.ContainerInPlaceUpgrade == nil {
+		return true
+	}
+	return *a.ContainerInPlaceUpgrade
 }
 
 // PipelineWindowUpClamped returns PipelineWindowUp clamped to [0,32]. A nil pointer (config
