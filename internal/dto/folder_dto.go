@@ -27,13 +27,12 @@ type FolderCreateRequest struct {
 	Context            string `json:"context" form:"context" example:"ctx123"`                                     // Context // 同步上下文
 	BaseRevision       string `json:"baseRevision" form:"baseRevision" example:"0123456789abcdef0123456789abcdef"` // Server revision token of the baseline // 基线的服务端版本令牌
 	IsConflictResolved bool   `json:"isConflictResolved" form:"isConflictResolved" example:"false"`                // Marks if conflict is resolved manually // 标记是否为手动解决冲突
-	// Baseline is the conditional-commit contract, attached only by baseline-mode
-	// WebSocket handlers; nil keeps the unconditional legacy write behavior.
-	// Baseline 是条件提交契约，仅由基线模式 WebSocket 处理器附加；nil 保持旧的无条件写入。
+	// Baseline 是内部条件提交契约，nil 保持旧的无条件写入。
+	// A nil baseline keeps legacy unconditional writes.
 	Baseline *BaselineCommit `json:"-" form:"-"`
-	// Baseline is the conditional-commit contract, attached only by baseline-mode
-	// WebSocket handlers; nil keeps the unconditional legacy write behavior.
-	// Baseline 是条件提交契约，仅由基线模式 WebSocket 处理器附加；nil 保持旧的无条件写入。
+	// 仅 WebSocket 同步可把已存在的活跃目录视为确认，其他条件写仍须匹配版本。
+	// Only WebSocket sync may confirm a live folder without a matching revision.
+	ConfirmIfActive bool `json:"-" form:"-"`
 }
 
 // FolderDeleteRequest Request parameters for deleting a folder
@@ -128,8 +127,8 @@ type FolderDTO struct {
 	UpdatedAt        timex.Time `json:"updatedAt"`                        // Updated at time // 更新时间
 	CreatedAt        timex.Time `json:"createdAt"`                        // Created at time // 创建时间
 	Revision         string     `json:"revision,omitempty"`               // Server revision token // 服务端版本令牌
-	// Unchanged is set by Delete when the record was missing or already deleted (no write happened)
-	// Unchanged 由 Delete 设置：记录不存在或已是删除状态，本次未写库（调用方据此不广播）
+	// Unchanged marks an idempotent create or delete that did not write to the database.
+	// 重复创建或删除未写库，调用方据此跳过广播。
 	Unchanged bool `json:"-" form:"-"`
 }
 

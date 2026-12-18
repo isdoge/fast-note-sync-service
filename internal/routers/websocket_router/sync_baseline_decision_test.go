@@ -17,7 +17,10 @@ import (
 	"time"
 
 	"github.com/haierkeys/fast-note-sync-service/internal/app"
+	"github.com/haierkeys/fast-note-sync-service/internal/domain"
+	domainmocks "github.com/haierkeys/fast-note-sync-service/internal/domain/mocks"
 	"github.com/haierkeys/fast-note-sync-service/internal/dto"
+	"github.com/haierkeys/fast-note-sync-service/internal/service"
 	svcmocks "github.com/haierkeys/fast-note-sync-service/internal/service/mocks"
 	pkgapp "github.com/haierkeys/fast-note-sync-service/pkg/app"
 	"github.com/stretchr/testify/mock"
@@ -622,6 +625,74 @@ func TestFileSyncBaseline_ConsistentWithoutBaselineSendsMtime(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "S1", confirmation.ContentHash)
 	require.Equal(t, testRevisionV1, confirmation.Revision)
+}
+
+func TestFolderBaselineDuplicateCreate(t *testing.T) {
+	// 只允许读取当前行，重复创建不应再进入 EnsurePathFID 或通知备份。
+	repo := new(domainmocks.MockFolderRepository)
+	live := &domain.Folder{Path: "docs", PathHash: "dh", Action: domain.FolderActionCreate, Revision: testRevisionV2, UpdatedTimestamp: 100}
+	repo.On("GetByPathHashAndPath", mock.Anything, "dh", "docs", int64(1), int64(1)).Return(live, nil)
+	vault := new(svcmocks.MockVaultService)
+	vault.On("MustGetID", mock.Anything, int64(1), "vault").Return(int64(1), nil)
+	folder := service.NewFolderService(repo, nil, nil, vault, new(svcmocks.MockBackupService), nil, nil, nil)
+	testApp := app.NewTestApp(&app.Services{FolderService: folder, VaultService: vault})
+	h := NewFolderWSHandler(testApp)
+	c, messages := baselineNotePeer(t, testApp)
+	other, broadcasts := newSyncDeletePeer(t, testApp)
+	declareVaultForTest(t, other, "vault")
+	c.UserClients = pkgapp.ConnStorage{nil: other}
+
+	for _, base := range []string{"", testRevisionV1, testRevisionV2} {
+		h.FolderModify(c, wsMsg("FolderModify", dto.FolderCreateRequest{
+			Vault: "vault", Path: "docs", PathHash: "dh", BaseRevision: base,
+		}))
+		ack := syncDeleteMessage(t, messages, string(FolderModifyAck))["data"].(map[string]any)
+		require.Equal(t, testRevisionV2, ack["revision"])
+		require.Equal(t, float64(100), ack["lastTime"])
+	}
+
+	// 清单查询时还不存在，提交前已由另一端创建。另一条活跃目录带旧版本上报。
+	vault.On("GetOrCreate", mock.Anything, int64(1), "vault").Return(nil, nil)
+	repo.On("ListByUpdatedTimestamp", mock.Anything, int64(0), int64(1), int64(1)).Return([]*domain.Folder{
+		{Path: "other", PathHash: "oh", Action: domain.FolderActionCreate, Revision: testRevisionV2},
+	}, nil)
+	repo.On("ListByPathsMeta", mock.Anything, []string{"docs"}, int64(1), int64(1)).Return(nil, nil)
+	h.doFolderSyncBaseline(c, &dto.FolderSyncRequest{Context: t.Name(), Vault: "vault", Folders: []dto.FolderSyncCheckRequest{
+		{Path: "docs", PathHash: "dh"}, {Path: "other", PathHash: "oh", BaseRevision: testRevisionV1},
+	}})
+	end := syncDeleteMessage(t, messages, string(FolderSyncEnd))["data"].(map[string]any)
+	require.Equal(t, float64(0), end["needConflictCount"])
+	require.Equal(t, float64(2), end["needModifyCount"])
+	queue := baselineQueue(t, t.Name(), "folder").MessageQueue
+	require.Len(t, queue, 2)
+	var paths []string
+	for _, msg := range queue {
+		require.Equal(t, FolderSyncModify, msg.Action)
+		data := msg.Data.(dto.FolderSyncModifyMessage)
+		require.Equal(t, testRevisionV2, data.Revision)
+		paths = append(paths, data.Path)
+	}
+	require.ElementsMatch(t, []string{"docs", "other"}, paths)
+	select {
+	case msg := <-broadcasts:
+		t.Fatalf("重复创建不应广播，实际收到 %s", msg)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	// 非 WebSocket 条件写、显式解决冲突和已删除目录仍受保护。
+	req := &dto.FolderCreateRequest{Vault: "vault", Path: "docs", PathHash: "dh", BaseRevision: testRevisionV1,
+		Baseline: &dto.BaselineCommit{BaseRevision: testRevisionV1}}
+	_, err := folder.UpdateOrCreate(c.Context(), 1, req)
+	var conflict *dto.BaselineConflictError
+	require.ErrorAs(t, err, &conflict)
+	require.Equal(t, dto.SyncConflictReasonRevisionChanged, conflict.Reason)
+	req.IsConflictResolved = true
+	h.FolderModify(c, wsMsg("FolderModify", req))
+	require.Equal(t, dto.SyncConflictReasonRevisionChanged, syncDeleteMessage(t, messages, string(SyncConflict))["data"].(map[string]any)["reason"])
+	live.Action = domain.FolderActionDelete
+	req.IsConflictResolved = false
+	h.FolderModify(c, wsMsg("FolderModify", req))
+	require.Equal(t, dto.SyncConflictReasonRemoteDeleted, syncDeleteMessage(t, messages, string(SyncConflict))["data"].(map[string]any)["reason"])
 }
 
 // TestFolderSyncBaseline_StaleDeleteIntentConflicts 目录令牌不一致时不得删除。

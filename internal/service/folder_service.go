@@ -149,11 +149,8 @@ func (s *folderService) UpdateOrCreate(ctx context.Context, uid int64, params *d
 		params.PathHash = util.EncodeHash32(params.Path)
 	}
 
-	// 基线模式条件提交：目录没有内容哈希，只按 BaseRevision 判断。服务端活跃目录要求
-	// 令牌匹配；服务端墓碑要求用户明确选择恢复且令牌匹配；服务端不存在时允许创建。
-	// Baseline conditional commit: folders have no content hash, so only BaseRevision
-	// decides. A live folder requires a matching revision; a tombstone requires an
-	// explicit resolution with a matching revision; a missing row may be created.
+	// 普通同步只确认已存在的目录。显式解决冲突和其他条件写仍须校验版本。
+	// Sync may confirm an existing folder. Resolutions and other conditional writes still check the revision.
 	if params.Baseline != nil {
 		current, getErr := s.folderRepo.GetByPathHashAndPath(ctx, params.PathHash, params.Path, vaultID, uid)
 		switch {
@@ -170,6 +167,10 @@ func (s *folderService) UpdateOrCreate(ctx context.Context, uid int64, params *d
 			if params.Baseline.BaseRevision == "" || params.Baseline.BaseRevision != current.Revision {
 				return nil, baselineConflictFromFolder(dto.BaselineRejectRevisionMoved, current)
 			}
+		case params.ConfirmIfActive && !params.Baseline.IsConflictResolved:
+			res := s.domainToDTO(current)
+			res.Unchanged = true
+			return res, nil
 		default:
 			if params.Baseline.BaseRevision == "" || params.Baseline.BaseRevision != current.Revision {
 				return nil, baselineConflictFromFolder(dto.BaselineRejectRevisionMoved, current)
