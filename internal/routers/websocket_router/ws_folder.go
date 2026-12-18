@@ -449,6 +449,7 @@ func (h *FolderWSHandler) FolderModify(c *pkgapp.WebsocketClient, msg *pkgapp.We
 
 	uid := c.User.UID
 	params.Baseline = baselineCommitFromFolder(c, params.BaseRevision, params.IsConflictResolved)
+	params.ConfirmIfActive = true
 	folder, err := h.App.GetFolderService(c.ClientType(), c.ClientName(), c.ClientVersion()).UpdateOrCreate(c.Context(), uid, params)
 	if err != nil {
 		if conflict, ok := isBaselineConflict(err); ok {
@@ -465,6 +466,9 @@ func (h *FolderWSHandler) FolderModify(c *pkgapp.WebsocketClient, msg *pkgapp.We
 		PathHash: folder.PathHash,
 		Revision: folder.Revision,
 	}).WithVault(params.Vault).WithContext(params.Context), string(FolderModifyAck))
+	if folder.Unchanged {
+		return
+	}
 	c.BroadcastResponse(code.Success.WithData(
 		dto.FolderSyncModifyMessage{
 			Path:             folder.Path,

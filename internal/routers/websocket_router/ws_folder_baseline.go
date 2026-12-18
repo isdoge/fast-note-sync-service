@@ -142,16 +142,15 @@ func (h *FolderWSHandler) doFolderSyncBaseline(c *pkgapp.WebsocketClient, params
 			if !hasWritePermission {
 				break
 			}
-			if _, err := folderSvc.UpdateOrCreate(ctx, uid, &dto.FolderCreateRequest{
-				Vault:        params.Vault,
-				Path:         path,
-				PathHash:     cs.pathHash,
-				BaseRevision: cs.baseRevision,
-				// 条件提交契约必须随请求下发：服务层据此在写临界区内再校验一次令牌。
-				// The conditional-commit contract must travel with the request so the
-				// service re-checks the token inside its write critical section.
-				Baseline: baselineCommitFromFolder(c, cs.baseRevision, false),
-			}); err != nil {
+			folder, err := folderSvc.UpdateOrCreate(ctx, uid, &dto.FolderCreateRequest{
+				Vault:           params.Vault,
+				Path:            path,
+				PathHash:        cs.pathHash,
+				BaseRevision:    cs.baseRevision,
+				Baseline:        baselineCommitFromFolder(c, cs.baseRevision, false),
+				ConfirmIfActive: true,
+			})
+			if err != nil {
 				if conflict, ok := isBaselineConflict(err); ok {
 					enqueue(SyncConflict, baselineConflictMessage(
 						dto.SyncConflictKindFolder, conflict.Reason, path, cs.pathHash, "", "", true, server, "",
@@ -160,6 +159,11 @@ func (h *FolderWSHandler) doFolderSyncBaseline(c *pkgapp.WebsocketClient, params
 				}
 				h.logWarn(c, "websocket_router.folder.FolderSync.baseline.UpdateOrCreate", zap.String(logpkg.FieldPath, path), zap.Error(err))
 				break
+			}
+			if folder.Unchanged {
+				// 清单查询后才出现的目录还未标记为 handled，由下方循环回传当前版本。
+				// A folder created since the lookup is still unhandled. Queue its revision below.
+				serverByPath[path] = folder
 			}
 		case baselineActionDelete:
 			if !hasWritePermission {
