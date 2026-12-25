@@ -5,6 +5,7 @@ package mocks
 import (
 	"context"
 
+	"github.com/haierkeys/fast-note-sync-service/internal/domain"
 	"github.com/haierkeys/fast-note-sync-service/internal/dto"
 	"github.com/haierkeys/fast-note-sync-service/internal/service"
 	pkgapp "github.com/haierkeys/fast-note-sync-service/pkg/app"
@@ -133,3 +134,5 @@ func (m *MockSettingService) WithClient(clientType, name, version string) servic
 	args := m.Called(clientType, name, version)
 	return args.Get(0).(service.SettingService)
 }
+
+func (m *MockSettingService) SetSettingHistoryRepo(repo domain.SettingHistoryRepository) {}

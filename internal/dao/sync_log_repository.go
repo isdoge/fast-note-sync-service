@@ -5,6 +5,7 @@ package dao
 import (
 	"context"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/haierkeys/fast-note-sync-service/internal/domain"
@@ -133,18 +134,29 @@ func (r *syncLogRepository) CreateBatch(ctx context.Context, logs []*domain.Sync
 
 // List retrieves sync logs for a user with optional filters and pagination
 // List 按条件分页查询用户的同步日志
-func (r *syncLogRepository) List(ctx context.Context, uid int64, logType, action string, page, pageSize int) ([]*domain.SyncLog, int64, error) {
+func (r *syncLogRepository) List(ctx context.Context, uid int64, vaultID int64, logType, action, keyword string, page, pageSize int) ([]*domain.SyncLog, int64, error) {
 	db, err := r.db(uid)
 	if err != nil {
 		return nil, 0, err
 	}
 
 	query := db.WithContext(ctx).Model(&model.SyncLog{})
+	if vaultID > 0 {
+		query = query.Where("vault_id = ?", vaultID)
+	}
 	if logType != "" {
 		query = query.Where("type = ?", logType)
 	}
 	if action != "" {
 		query = query.Where("action = ?", action)
+	}
+	if kw := strings.TrimSpace(keyword); kw != "" {
+		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(strings.ToLower(kw))
+		pattern := "%" + escaped + "%"
+		query = query.Where(
+			`LOWER(path) LIKE ? ESCAPE '\' OR LOWER(client_name) LIKE ? ESCAPE '\' OR LOWER(client_type) LIKE ? ESCAPE '\' OR LOWER(client_version) LIKE ? ESCAPE '\' OR LOWER(message) LIKE ? ESCAPE '\'`,
+			pattern, pattern, pattern, pattern, pattern,
+		)
 	}
 
 	var total int64

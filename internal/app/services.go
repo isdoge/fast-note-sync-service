@@ -1,6 +1,8 @@
 package app
 
 import (
+	"path/filepath"
+
 	"github.com/haierkeys/fast-note-sync-service/internal/config"
 	"github.com/haierkeys/fast-note-sync-service/internal/service"
 	"go.uber.org/zap"
@@ -14,6 +16,7 @@ type Services struct {
 	TokenService           service.TokenService
 	FileService            service.FileService
 	SettingService         service.SettingService
+	SettingHistoryService  service.SettingHistoryService
 	NoteHistoryService     service.NoteHistoryService
 	ConflictService        service.ConflictService
 	ShareService           service.ShareService
@@ -24,6 +27,7 @@ type Services struct {
 	GitSyncService         service.GitSyncService
 	CloudflareService      service.CloudflareService
 	SyncLogService         service.SyncLogService
+	HealthService          service.HealthService
 	OIDCService            service.OIDCService
 	NativeDirectoryService service.NativeDirectoryService
 }
@@ -77,6 +81,11 @@ func initServices(cfg *AppConfig, infra *Infra, repos *Repositories, logger *zap
 	// Initialize SyncLogService first, as NoteService/FileService/SettingService depend on it
 	// SyncLogService 必须最先初始化，因为其他服务依赖它
 	s.SyncLogService = service.NewSyncLogService(repos.SyncLogRepo, logger)
+	healthDir := filepath.Join("storage", "database", "health")
+	if cfg.Database.Path != "" {
+		healthDir = filepath.Join(filepath.Dir(cfg.Database.Path), "health")
+	}
+	s.HealthService = service.NewHealthService(healthDir, Version, GitTag, logger)
 
 	s.FolderService = service.NewFolderService(repos.FolderRepo, repos.NoteRepo, repos.FileRepo, s.VaultService, s.BackupService, s.GitSyncService, s.SyncLogService, infra.workerPool)
 	s.NoteService = service.NewNoteService(repos.UserRepo, repos.NoteRepo, repos.NoteLinkRepo, repos.NoteTagRepo, repos.FileRepo, repos.ShareRepo, repos.NoteHistoryRepo, s.VaultService, s.FolderService, s.BackupService, s.GitSyncService, s.SyncLogService, svcConfig)
@@ -85,6 +94,8 @@ func initServices(cfg *AppConfig, infra *Infra, repos *Repositories, logger *zap
 	s.OIDCService = service.NewOIDCService(repos.UserRepo, repos.OIDCIdentityRepo, s.TokenService)
 	s.FileService = service.NewFileService(repos.UserRepo, repos.FileRepo, repos.NoteRepo, s.VaultService, s.FolderService, s.BackupService, s.GitSyncService, s.SyncLogService, svcConfig)
 	s.SettingService = service.NewSettingService(repos.SettingRepo, s.VaultService, s.SyncLogService, svcConfig)
+	s.SettingService.SetSettingHistoryRepo(repos.SettingHistoryRepo)
+	s.SettingHistoryService = service.NewSettingHistoryService(repos.SettingHistoryRepo, repos.SettingRepo, s.VaultService, s.SyncLogService, svcConfig)
 	s.NoteHistoryService = service.NewNoteHistoryService(repos.NoteHistoryRepo, repos.NoteRepo, repos.UserRepo, s.VaultService, s.FolderService, s.NoteService, s.BackupService, s.GitSyncService, logger, &svcConfig.App)
 	s.ConflictService = service.NewConflictService(repos.NoteRepo, repos.NoteTagRepo, s.VaultService, logger)
 	s.ShareService = service.NewShareService(repos.ShareRepo, infra.TokenManager, repos.NoteRepo, repos.FileRepo, repos.VaultRepo, logger, svcConfig)
