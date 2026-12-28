@@ -45,7 +45,7 @@
 - **來源**：從上游 v3.6.1 分出，合併了上游當時未處理的 13 個 PR，並修復了一批已知問題。完整清單見[更新日誌](/docs/CHANGELOG.zh-TW.md)。
 - **版本號**：自 v3.7.0 起獨立遞增，不再跟隨上游。
 - **發布管道**：二進位檔只在本倉庫的 [GitHub Releases](https://github.com/isdoge/fast-note-sync-service/releases) 發布，映像檔只發布到 `ghcr.io/isdoge/fast-note-sync-service`。程式內的更新檢查與下載位址也已指向本倉庫。
-- **配套外掛**：請搭配同樣獨立維護的 [isdoge/obsidian-fast-note-sync](https://github.com/isdoge/obsidian-fast-note-sync)（v2.6.10 及以上；舊版外掛仍可連線，新功能需要新版外掛配合）。部分修復需要服務端和外掛都升級才生效。
+- **配套外掛**：請搭配同樣獨立維護的 [isdoge/obsidian-fast-note-sync](https://github.com/isdoge/obsidian-fast-note-sync)（v2.6.10 及以上；v2.7.7 及以上完整支援本版新功能；舊版外掛仍可連線）。部分修復需要服務端和外掛都升級才生效。
 - **保持不變**：原作者的版權署名與贊助資訊、Go module 路徑（`github.com/haierkeys/fast-note-sync-service`）；原有的設定檔和資料目錄可以直接沿用。
 - **意見回饋**：問題和需求請提到本倉庫的 [Issues](https://github.com/isdoge/fast-note-sync-service/issues)，不要提到上游倉庫。
 
@@ -94,6 +94,7 @@
 * **💻 Web 管理面板**：
   * 內建現代化管理介面，輕鬆建立使用者、產生外掛組態、管理倉庫及筆記內容。
   * 支援 WebGUI OIDC 登入。請參閱 [OIDC 登入執行手冊](/docs/runbook/OIDC.zh-TW.md)。
+  * 同步日誌支援依關鍵字與裝置名稱篩選，並新增獨立的裝置名稱欄位。
   * 過期的登入權杖每天自動清理。
 * **🔄 多端筆記同步**：
   * 支援 `Vault (倉庫)` 自動建立。
@@ -103,7 +104,7 @@
   * 完美支援圖片等非筆記檔案同步。
   * 支援大附件分片上傳下載，分片大小可配置，提升同步效率。
 * **⚙️ 組態同步**：
-  * 支援 `.obsidian` 設定檔的同步。
+  * 支援 `.obsidian` 設定檔的同步，並提供設定歷史紀錄查詢與一鍵回滾。
   * 支援 `PDF` 閱讀進度狀態同步。
 * **📝 筆記歷史**：
   * 可以在 Web 頁面、用戶端外掛查看每一個筆記的歷史修改版本。
@@ -137,6 +138,12 @@
   * 支援全量/增量 ZIP 定時封存備份。
   * 支援 Vault 資源單向鏡像同步至遠端儲存。
   * 自動清理過期備份，支援自訂保留天數。
+
+* **🛡️ 同步安全校驗與維運增強**：
+  * 提供依路徑分組的只讀鏡像校驗清單與目錄版本條件保護，支援新版外掛進行單向鏡像、變更預覽與局部快取恢復。
+  * 附件分片下載支援綁定版本校驗，檔案在中途被修改時拒絕混拼並通知用戶端重取（舊用戶端不受影響）。
+  * 支援整輪同步完成上報，線上裝置介面新增最近活動時間與最近成功同步時間。
+  * 健康檢查新增異常關機完整性狀態檢測與容器資源受限提示；容器啟動入口正確轉發停止訊號以確保安全退出。
 
 * **🗄️ 多資料庫支援**：
   * 支援 SQLite、PostgreSQL 與 MySQL / MariaDB（已在 MySQL 8.4、MariaDB 11.4 驗證），滿足從個人到團隊的不同部署需求；使用 PostgreSQL 或 MySQL / MariaDB 存放筆記等使用者資料時，需同時顯式設定 `user-database.type` 與連線參數（留空預設仍寫入本機 SQLite 檔案；MySQL / MariaDB 帳號需具備 `CREATE DATABASE` 權限）。
