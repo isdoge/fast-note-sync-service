@@ -295,3 +295,202 @@ func TestRESTNoteList_IncludesRevision(t *testing.T) {
 	require.Len(t, body.Data.List, 1)
 	assert.Equal(t, "rev-list", body.Data.List[0]["revision"])
 }
+
+// 目录 REST 条件写：未传基线字段保持 nil；传基线字段时按目录语义构建 Baseline。
+func TestRESTFolderCreateOrUpdate_BaselineContract(t *testing.T) {
+	t.Run("no baseline keeps legacy path", func(t *testing.T) {
+		mockSvc := new(svcmocks.MockFolderService)
+		var captured *dto.FolderCreateRequest
+		mockSvc.On("UpdateOrCreate", mock.Anything, int64(1), mock.AnythingOfType("*dto.FolderCreateRequest")).
+			Run(func(args mock.Arguments) { captured = args.Get(2).(*dto.FolderCreateRequest) }).
+			Return(&dto.FolderDTO{Path: "f3", Revision: "drev1"}, nil).Once()
+
+		handler := newTestFolderHandler(mockSvc)
+		c, w := newFolderTestContext("POST", "/api/folder", `{"vault":"main","path":"f3"}`, 1)
+
+		handler.Create(c)
+
+		assertResponseCode(t, w, code.Success.Code())
+		require.NotNil(t, captured)
+		assert.Nil(t, captured.Baseline, "未传基线字段时必须保持 nil，沿用无条件写入")
+	})
+
+	t.Run("baseHashMissing builds baseline without trusted base", func(t *testing.T) {
+		mockSvc := new(svcmocks.MockFolderService)
+		var captured *dto.FolderCreateRequest
+		mockSvc.On("UpdateOrCreate", mock.Anything, int64(1), mock.AnythingOfType("*dto.FolderCreateRequest")).
+			Run(func(args mock.Arguments) { captured = args.Get(2).(*dto.FolderCreateRequest) }).
+			Return(&dto.FolderDTO{Path: "f3", Revision: "drev2"}, nil).Once()
+
+		handler := newTestFolderHandler(mockSvc)
+		body := `{"vault":"main","path":"f3","baseHashMissing":true,"baseRevision":"drev1"}`
+		c, w := newFolderTestContext("POST", "/api/folder", body, 1)
+
+		handler.Create(c)
+
+		assertResponseCode(t, w, code.Success.Code())
+		require.NotNil(t, captured)
+		require.NotNil(t, captured.Baseline)
+		assert.False(t, captured.Baseline.HasBase)
+		assert.Equal(t, "drev1", captured.Baseline.BaseRevision)
+	})
+
+	t.Run("baseRevision with empty folder hash still enables conditional write", func(t *testing.T) {
+		mockSvc := new(svcmocks.MockFolderService)
+		var captured *dto.FolderCreateRequest
+		mockSvc.On("UpdateOrCreate", mock.Anything, int64(1), mock.AnythingOfType("*dto.FolderCreateRequest")).
+			Run(func(args mock.Arguments) { captured = args.Get(2).(*dto.FolderCreateRequest) }).
+			Return(&dto.FolderDTO{Path: "f3", Revision: "drev3"}, nil).Once()
+
+		handler := newTestFolderHandler(mockSvc)
+		body := `{"vault":"main","path":"f3","baseRevision":"drev2","baseHash":""}`
+		c, w := newFolderTestContext("POST", "/api/folder", body, 1)
+
+		handler.Create(c)
+
+		assertResponseCode(t, w, code.Success.Code())
+		require.NotNil(t, captured)
+		require.NotNil(t, captured.Baseline)
+		assert.False(t, captured.Baseline.HasBase)
+		assert.Equal(t, "drev2", captured.Baseline.BaseRevision)
+	})
+
+	t.Run("conflict returns 530 kind folder and broadcasts nothing", func(t *testing.T) {
+		mockSvc := new(svcmocks.MockFolderService)
+		conflict := &dto.BaselineConflictError{
+			Reason:         dto.SyncConflictReasonRevisionChanged,
+			ServerActive:   true,
+			ServerRevision: "drev-server",
+		}
+		mockSvc.On("UpdateOrCreate", mock.Anything, int64(1), mock.AnythingOfType("*dto.FolderCreateRequest")).
+			Return((*dto.FolderDTO)(nil), conflict).Once()
+		handler, wss := newFolderHandlerWithWSS(mockSvc)
+		sub, err := wss.SubscribeEvents("1", 0, "", nil)
+		require.NoError(t, err)
+		defer wss.UnsubscribeEvents("1", sub)
+
+		body := `{"vault":"main","path":"f3","baseRevision":"drev-stale"}`
+		c, w := newFolderTestContext("POST", "/api/folder", body, 1)
+		handler.Create(c)
+
+		assertResponseCode(t, w, code.ErrorSyncConflict.Code())
+		data := decodeResData(t, w)
+		assert.Equal(t, true, data["conflict"])
+		assert.Equal(t, dto.SyncConflictKindFolder, data["kind"])
+		assert.Equal(t, "drev-server", data["serverRevision"])
+		select {
+		case event := <-sub.Events():
+			t.Fatalf("条件冲突不得广播: %+v", event)
+		default:
+		}
+	})
+}
+
+// 目录 REST 条件删除：基线构建、冲突 530（kind=folder）与幂等删除不广播。
+func TestRESTFolderDelete_BaselineContract(t *testing.T) {
+	t.Run("no baseline keeps legacy path", func(t *testing.T) {
+		mockSvc := new(svcmocks.MockFolderService)
+		var captured *dto.FolderDeleteRequest
+		mockSvc.On("Delete", mock.Anything, int64(1), mock.AnythingOfType("*dto.FolderDeleteRequest")).
+			Run(func(args mock.Arguments) { captured = args.Get(2).(*dto.FolderDeleteRequest) }).
+			Return(&dto.FolderDTO{Path: "f3", PathHash: "h3"}, nil).Once()
+
+		handler := newTestFolderHandler(mockSvc)
+		c, w := newFolderTestContext("DELETE", "/api/folder", `{"vault":"main","path":"f3"}`, 1)
+
+		handler.Delete(c)
+
+		assertResponseCode(t, w, code.Success.Code())
+		require.NotNil(t, captured)
+		assert.Nil(t, captured.Baseline)
+	})
+
+	t.Run("baseHashMissing builds baseline from revision", func(t *testing.T) {
+		mockSvc := new(svcmocks.MockFolderService)
+		var captured *dto.FolderDeleteRequest
+		mockSvc.On("Delete", mock.Anything, int64(1), mock.AnythingOfType("*dto.FolderDeleteRequest")).
+			Run(func(args mock.Arguments) { captured = args.Get(2).(*dto.FolderDeleteRequest) }).
+			Return(&dto.FolderDTO{Path: "f3", PathHash: "h3"}, nil).Once()
+
+		handler := newTestFolderHandler(mockSvc)
+		c, w := newFolderTestContext("DELETE", "/api/folder?vault=main&path=f3&baseRevision=drev1&baseHashMissing=true", "", 1)
+
+		handler.Delete(c)
+
+		assertResponseCode(t, w, code.Success.Code())
+		require.NotNil(t, captured)
+		require.NotNil(t, captured.Baseline)
+		assert.False(t, captured.Baseline.HasBase)
+		assert.Equal(t, "drev1", captured.Baseline.BaseRevision)
+	})
+
+	t.Run("baseRevision with empty baseHash builds baseline", func(t *testing.T) {
+		mockSvc := new(svcmocks.MockFolderService)
+		var captured *dto.FolderDeleteRequest
+		mockSvc.On("Delete", mock.Anything, int64(1), mock.AnythingOfType("*dto.FolderDeleteRequest")).
+			Run(func(args mock.Arguments) { captured = args.Get(2).(*dto.FolderDeleteRequest) }).
+			Return(&dto.FolderDTO{Path: "f3", PathHash: "h3"}, nil).Once()
+
+		handler := newTestFolderHandler(mockSvc)
+		body := `{"vault":"main","path":"f3","baseRevision":"drev2","baseHash":""}`
+		c, w := newFolderTestContext("DELETE", "/api/folder", body, 1)
+
+		handler.Delete(c)
+
+		assertResponseCode(t, w, code.Success.Code())
+		require.NotNil(t, captured)
+		require.NotNil(t, captured.Baseline)
+		assert.False(t, captured.Baseline.HasBase)
+		assert.Equal(t, "drev2", captured.Baseline.BaseRevision)
+	})
+
+	t.Run("conflict returns 530 kind folder and broadcasts nothing", func(t *testing.T) {
+		mockSvc := new(svcmocks.MockFolderService)
+		conflict := &dto.BaselineConflictError{
+			Reason:         dto.SyncConflictReasonLocalDeleted,
+			ServerActive:   true,
+			ServerRevision: "drev-live",
+		}
+		mockSvc.On("Delete", mock.Anything, int64(1), mock.AnythingOfType("*dto.FolderDeleteRequest")).
+			Return((*dto.FolderDTO)(nil), conflict).Once()
+		handler, wss := newFolderHandlerWithWSS(mockSvc)
+		sub, err := wss.SubscribeEvents("1", 0, "", nil)
+		require.NoError(t, err)
+		defer wss.UnsubscribeEvents("1", sub)
+
+		c, w := newFolderTestContext("DELETE", "/api/folder?vault=main&path=f3&baseRevision=drev-stale", "", 1)
+		handler.Delete(c)
+
+		assertResponseCode(t, w, code.ErrorSyncConflict.Code())
+		data := decodeResData(t, w)
+		assert.Equal(t, true, data["conflict"])
+		assert.Equal(t, dto.SyncConflictKindFolder, data["kind"])
+		assert.Equal(t, dto.SyncConflictReasonLocalDeleted, data["reason"])
+		assert.Equal(t, "drev-live", data["serverRevision"])
+		select {
+		case event := <-sub.Events():
+			t.Fatalf("条件冲突不得广播: %+v", event)
+		default:
+		}
+	})
+
+	t.Run("conditional idempotent delete skips broadcast", func(t *testing.T) {
+		mockSvc := new(svcmocks.MockFolderService)
+		mockSvc.On("Delete", mock.Anything, int64(1), mock.AnythingOfType("*dto.FolderDeleteRequest")).
+			Return(&dto.FolderDTO{Path: "f3", PathHash: "h3", Unchanged: true}, nil).Once()
+		handler, wss := newFolderHandlerWithWSS(mockSvc)
+		sub, err := wss.SubscribeEvents("1", 0, "", nil)
+		require.NoError(t, err)
+		defer wss.UnsubscribeEvents("1", sub)
+
+		c, w := newFolderTestContext("DELETE", "/api/folder?vault=main&path=f3&baseRevision=drev1", "", 1)
+		handler.Delete(c)
+
+		assertResponseCode(t, w, code.Success.Code())
+		select {
+		case event := <-sub.Events():
+			t.Fatalf("条件幂等删除不得广播: %+v", event)
+		default:
+		}
+	})
+}

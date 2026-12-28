@@ -30,6 +30,22 @@ import (
 
 // FileService defines the file business service interface
 // FileService 定义文件业务服务接口
+// fileWriteLockKey 是附件同路径写入互斥锁的 key。读侧（带 rangeRevision 的 GetContentInfo）必须
+// 用同一个 key，才能与 UpdateOrCreate 内的 rename 顶替互斥，保证“查到的版本”与“打开的句柄”一致。
+// fileWriteLockKey is the per-path write-lock key for attachments. The revision-pinned read
+// path (GetContentInfo with rangeRevision) must use the very same key so it excludes the
+// rename UpdateOrCreate performs, keeping "the revision seen" and "the handle opened" consistent.
+func fileWriteLockKey(uid, vaultID int64, path string) string {
+	return fmt.Sprintf("update_or_create_%d_%d_%s", uid, vaultID, path)
+}
+
+// ErrRangeRevisionMismatch 表示 GET /api/file 携带的 rangeRevision 与附件当前 revision 不等。
+// 分片下载靠它发现文件在两次 Range 请求之间被改动；接口层应回 HTTP 412，让客户端整体重取。
+// ErrRangeRevisionMismatch reports that the rangeRevision carried by GET /api/file does not
+// match the attachment's current revision. A chunked download uses it to detect that the file
+// changed between two Range requests; the handler maps it to HTTP 412 so the client refetches.
+var ErrRangeRevisionMismatch = errors.New("file revision does not match rangeRevision")
+
 type FileService interface {
 	// Get retrieves a single file
 	// Get 获取单条文件
@@ -91,7 +107,11 @@ type FileService interface {
 
 	// GetContentInfo retrieves file metadata and path for zero-copy download
 	// GetContentInfo 获取文件的元数据和路径，用于零拷贝下载
-	GetContentInfo(ctx context.Context, uid int64, params *dto.FileGetRequest) (savePath string, contentType string, mtime int64, etag string, fileName string, err error)
+	// 返回的 revision 是附件当前的服务端版本令牌；params.RangeRevision 非空且与之不等时返回 ErrRangeRevisionMismatch。
+	// 带 RangeRevision 时会在与写入路径同一把按路径互斥锁内完成查库、版本核对和 os.Open，并把已打开的
+	// 句柄通过 file 返回（调用方负责 Close）；这样 rename 替换不可能插在“查到版本”与“打开文件”之间。
+	// 不带 RangeRevision 时不持锁也不打开文件，file 为 nil，沿用旧行为。
+	GetContentInfo(ctx context.Context, uid int64, params *dto.FileGetRequest) (savePath string, contentType string, mtime int64, etag string, fileName string, revision string, file *os.File, err error)
 
 	// Restore restores a file (from recycle bin)
 	// Restore 恢复文件（从回收站恢复）
@@ -357,7 +377,6 @@ func (s *fileService) UpdateOrCreate(ctx context.Context, uid int64, params *dto
 		return false, nil, err
 	}
 
-	key := fmt.Sprintf("update_or_create_%d_%d_%s", uid, vaultID, params.Path)
 	type result struct {
 		isNew bool
 		dto   *dto.FileDTO
@@ -370,7 +389,7 @@ func (s *fileService) UpdateOrCreate(ctx context.Context, uid int64, params *dto
 	// 用按 key 的互斥锁替代 singleflight.Do：singleflight 会让并发中落败的调用方
 	// 静默跳过自己的写入、直接复用另一个调用方的结果，导致数据丢失。按 key 的互斥锁
 	// 让同一 key 的调用互相串行，但每个调用方的闭包都会真正执行一次。
-	unlock := s.kmu.Lock(key)
+	unlock := s.kmu.Lock(fileWriteLockKey(uid, vaultID, params.Path))
 	defer unlock()
 
 	updateOrCreate := func() (any, error) {
@@ -946,12 +965,12 @@ func (s *fileService) GetContent(ctx context.Context, uid int64, params *dto.Fil
 
 // GetContentInfo retrieves file metadata and path for zero-copy download
 // GetContentInfo 获取文件的元数据和路径，用于零拷贝下载
-func (s *fileService) GetContentInfo(ctx context.Context, uid int64, params *dto.FileGetRequest) (string, string, int64, string, string, error) {
+func (s *fileService) GetContentInfo(ctx context.Context, uid int64, params *dto.FileGetRequest) (string, string, int64, string, string, string, *os.File, error) {
 	// 1. Get vault ID
 	// 1. 获取仓库 ID
 	vaultID, err := s.vaultService.MustGetID(ctx, uid, params.Vault)
 	if err != nil {
-		return "", "", 0, "", "", err
+		return "", "", 0, "", "", "", nil, err
 	}
 
 	// 2. Confirm path hash
@@ -961,12 +980,23 @@ func (s *fileService) GetContentInfo(ctx context.Context, uid int64, params *dto
 		pathHash = util.EncodeHash32(params.Path)
 	}
 
-	// 3. Attempt to get from File table
-	// 3. 尝试从 File 表获取
-	if s.fileRepo != nil {
+	if s.fileRepo == nil {
+		return "", "", 0, "", "", "", nil, code.ErrorNoteNotFound
+	}
+
+	// lookup 查库并做回收站/墓碑/版本核对，返回待下载的附件信息。
+	// lookup loads the attachment row and applies the recycle-bin / purged-tombstone /
+	// revision checks, returning the metadata needed to serve it.
+	type info struct {
+		savePath, contentType, etag, fileName, revision string
+		mtime                                            int64
+	}
+	lookup := func() (*info, error) {
+		// 3. Attempt to get from File table
+		// 3. 尝试从 File 表获取
 		file, err := s.fileRepo.GetByPathHashAndPath(ctx, pathHash, params.Path, vaultID, uid)
 		if errors.Is(err, domain.ErrAmbiguousPathHash) {
-			return "", "", 0, "", "", err
+			return nil, err
 		}
 
 		// Fallback: if exact hash not found and path has no "/", try filename suffix match
@@ -974,44 +1004,92 @@ func (s *fileService) GetContentInfo(ctx context.Context, uid int64, params *dto
 		if (err != nil || file == nil) && !strings.Contains(params.Path, "/") {
 			file, err = s.fileRepo.GetByPathLike(ctx, params.Path, vaultID, uid)
 		}
-
-		if err == nil && file != nil {
-			// Check IsRecycle support
-			// 检查回收站标识支持
-			if params.IsRecycle {
-				if file.Action != domain.FileActionDelete {
-					return "", "", 0, "", "", code.ErrorFileNotFound
-				}
-			} else {
-				if file.Action == domain.FileActionDelete {
-					return "", "", 0, "", "", code.ErrorFileNotFound
-				}
-			}
-			// 正文已清理的墓碑没有可下载内容：明确报“已清理”而不是磁盘读取失败。
-			// A purged tombstone has no payload: report "purged" instead of a disk read error.
-			if file.ContentPurged != 0 || file.Rename == 2 {
-				return "", "", 0, "", "", code.ErrorContentPurged
-			}
-
-			// Identify file MIME type
-			// 识别文件 MIME 类型
-			ext := filepath.Ext(file.Path)
-			contentType := mime.TypeByExtension(ext)
-			if contentType == "" {
-				contentType = "application/octet-stream"
-			}
-
-			// Use file's content hash as ETag
-			etag := file.ContentHash
-			if etag == "" {
-				etag = file.PathHash
-			}
-
-			return file.SavePath, contentType, file.Mtime, etag, filepath.Base(file.Path), nil
+		if err != nil || file == nil {
+			return nil, code.ErrorNoteNotFound
 		}
+
+		// Check IsRecycle support
+		// 检查回收站标识支持
+		if params.IsRecycle {
+			if file.Action != domain.FileActionDelete {
+				return nil, code.ErrorFileNotFound
+			}
+		} else {
+			if file.Action == domain.FileActionDelete {
+				return nil, code.ErrorFileNotFound
+			}
+		}
+		// 正文已清理的墓碑没有可下载内容：明确报“已清理”而不是磁盘读取失败。
+		// A purged tombstone has no payload: report "purged" instead of a disk read error.
+		if file.ContentPurged != 0 || file.Rename == 2 {
+			return nil, code.ErrorContentPurged
+		}
+
+		// 分片下载钉版本：带 rangeRevision 的请求必须命中所见的同一服务端状态。
+		// 严格相等，不做前缀/大小写宽松匹配；不等即报错，由接口层回 412。
+		// Pin chunked downloads to one revision: a request carrying rangeRevision must land on
+		// the exact server state it saw. Strict equality only; any mismatch is an error the
+		// handler maps to 412.
+		if params.RangeRevision != "" && params.RangeRevision != file.Revision {
+			return nil, ErrRangeRevisionMismatch
+		}
+
+		// Identify file MIME type
+		// 识别文件 MIME 类型
+		ext := filepath.Ext(file.Path)
+		contentType := mime.TypeByExtension(ext)
+		if contentType == "" {
+			contentType = "application/octet-stream"
+		}
+
+		// Use file's content hash as ETag
+		etag := file.ContentHash
+		if etag == "" {
+			etag = file.PathHash
+		}
+
+		return &info{
+			savePath:    file.SavePath,
+			contentType: contentType,
+			mtime:       file.Mtime,
+			etag:        etag,
+			fileName:    filepath.Base(file.Path),
+			revision:    file.Revision,
+		}, nil
 	}
 
-	return "", "", 0, "", "", code.ErrorNoteNotFound
+	// 不带 rangeRevision 的旧请求：不持锁、不开文件，沿用旧行为。
+	// Legacy request without rangeRevision: no lock, no file handle, original behaviour.
+	if params.RangeRevision == "" {
+		in, err := lookup()
+		if err != nil {
+			return "", "", 0, "", "", "", nil, err
+		}
+		return in.savePath, in.contentType, in.mtime, in.etag, in.fileName, in.revision, nil, nil
+	}
+
+	// 带 rangeRevision：查库、版本核对、os.Open 全部放进与 UpdateOrCreate 同一把按路径互斥锁内。
+	// 上传落盘是在该锁内 os.Rename 顶替 file.dat；读侧与之互斥后，rename 不可能插在
+	// “查到 revision”与“打开文件”之间——要么打开的就是查到版本那份 inode，要么查到的已是新
+	// revision 而请求因不匹配得到 412。锁的 key 必须与写侧完全一致。
+	// With rangeRevision: load, revision check and os.Open all run inside the same per-path
+	// mutex UpdateOrCreate holds. Uploads rename file.dat into place under that lock, so the
+	// rename can never slip between "saw revision X" and "opened the file": either the opened
+	// handle is the inode of revision X, or the row now carries a new revision and the request
+	// gets 412. The key must match the write side exactly.
+	unlock := s.kmu.Lock(fileWriteLockKey(uid, vaultID, params.Path))
+	defer unlock()
+
+	in, err := lookup()
+	if err != nil {
+		return "", "", 0, "", "", "", nil, err
+	}
+
+	f, err := os.Open(in.savePath)
+	if err != nil {
+		return "", "", 0, "", "", "", nil, err
+	}
+	return in.savePath, in.contentType, in.mtime, in.etag, in.fileName, in.revision, f, nil
 }
 
 // ResolveEmbedLinks resolves local file links in note content

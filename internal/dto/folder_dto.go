@@ -25,6 +25,8 @@ type FolderCreateRequest struct {
 	Path               string `json:"path" form:"path" binding:"required" example:"NewFolder"`                     // Folder path // 文件夹路径
 	PathHash           string `json:"pathHash" form:"pathHash" example:"fhash456"`                                 // Path hash // 路径哈希
 	Context            string `json:"context" form:"context" example:"ctx123"`                                     // Context // 同步上下文
+	BaseHash           string `json:"baseHash" form:"baseHash" example:"bhash789"`                                 // Content baseline (folder hash may be empty) // 内容基线（目录哈希可空）
+	BaseHashMissing    bool   `json:"baseHashMissing" form:"baseHashMissing" example:"false"`                      // No trusted content baseline // 没有可信内容基线
 	BaseRevision       string `json:"baseRevision" form:"baseRevision" example:"0123456789abcdef0123456789abcdef"` // Server revision token of the baseline // 基线的服务端版本令牌
 	IsConflictResolved bool   `json:"isConflictResolved" form:"isConflictResolved" example:"false"`                // Marks if conflict is resolved manually // 标记是否为手动解决冲突
 	// Baseline 是内部条件提交契约，nil 保持旧的无条件写入。
@@ -38,18 +40,19 @@ type FolderCreateRequest struct {
 // FolderDeleteRequest Request parameters for deleting a folder
 // 删除文件夹请求参数
 type FolderDeleteRequest struct {
-	Vault        string `json:"vault" form:"vault" binding:"required" example:"MyVault"`                     // Vault name // 保险库名称
-	Path         string `json:"path" form:"path" binding:"required" example:"OldFolder"`                     // Folder path // 文件夹路径
-	PathHash     string `json:"pathHash" form:"pathHash" example:"fhash789"`                                 // Path hash // 路径哈希
-	Context      string `json:"context" form:"context" example:"ctx123"`                                     // Context // 同步上下文
-	BaseRevision string `json:"baseRevision" form:"baseRevision" example:"0123456789abcdef0123456789abcdef"` // Server revision token of the baseline // 基线的服务端版本令牌
-	// Baseline is the conditional-commit contract, attached only by baseline-mode
-	// WebSocket handlers; nil keeps the unconditional legacy write behavior.
-	// Baseline 是条件提交契约，仅由基线模式 WebSocket 处理器附加；nil 保持旧的无条件写入。
+	Vault           string `json:"vault" form:"vault" binding:"required" example:"MyVault"`                     // Vault name // 保险库名称
+	Path            string `json:"path" form:"path" binding:"required" example:"OldFolder"`                     // Folder path // 文件夹路径
+	PathHash        string `json:"pathHash" form:"pathHash" example:"fhash789"`                                 // Path hash // 路径哈希
+	Context         string `json:"context" form:"context" example:"ctx123"`                                     // Context // 同步上下文
+	BaseHash        string `json:"baseHash" form:"baseHash" example:"bhash789"`                                 // Content baseline (folder hash may be empty) // 内容基线（目录哈希可空）
+	BaseHashMissing bool   `json:"baseHashMissing" form:"baseHashMissing" example:"false"`                      // No trusted content baseline // 没有可信内容基线
+	BaseRevision    string `json:"baseRevision" form:"baseRevision" example:"0123456789abcdef0123456789abcdef"` // Server revision token of the baseline // 基线的服务端版本令牌
+	// Baseline is the conditional-commit contract, attached by baseline-mode
+	// WebSocket handlers and by REST/MCP callers that sent baseline fields; nil keeps
+	// the unconditional legacy write behavior.
+	// Baseline 是条件提交契约，由基线模式 WebSocket 处理器及发送了基线字段的 REST/MCP
+	// 调用方附加；nil 保持旧的无条件写入。
 	Baseline *BaselineCommit `json:"-" form:"-"`
-	// Baseline is the conditional-commit contract, attached only by baseline-mode
-	// WebSocket handlers; nil keeps the unconditional legacy write behavior.
-	// Baseline 是条件提交契约，仅由基线模式 WebSocket 处理器附加；nil 保持旧的无条件写入。
 }
 
 // FolderSyncCheckRequest Parameters for single record check during synchronization

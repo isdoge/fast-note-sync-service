@@ -183,6 +183,12 @@ type FileGetRequest struct {
 	PathHash  string `json:"pathHash" form:"pathHash" example:"fhash123"`             // Path hash // 路径哈希
 	IsRecycle bool   `json:"isRecycle" form:"isRecycle" example:"false"`              // Is in recycle bin // 是否在回收站
 	Context   string `json:"context" form:"context" example:"ctx123"`                 // Context // 同步上下文
+	// RangeRevision 可选。非空时要求附件当前 revision 与之严格相等，否则返回 HTTP 412。
+	// 分片下载用它把同一文件的多个 Range 请求钉在同一版本上，避免同长度改动的分片混用。
+	// RangeRevision is optional. When set, the attachment's current revision must equal it
+	// exactly or the response is HTTP 412. Range downloads pin all slices of one file to
+	// one revision so a same-length modification cannot be spliced in.
+	RangeRevision string `json:"rangeRevision" form:"rangeRevision" example:"0123456789abcdef0123456789abcdef"` // Expected revision for Range requests // Range 请求期望的版本令牌
 }
 
 // FileListRequest Pagination parameters for retrieving the file list

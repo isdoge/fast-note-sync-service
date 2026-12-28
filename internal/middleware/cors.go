@@ -46,6 +46,11 @@ func Cors(allowedOrigins []string, extApiUrl string) gin.HandlerFunc {
 		c.Header("Access-Control-Allow-Headers", "Origin, X-Requested-With, X-CSRF-Token, X-Client, X-Client-Name, X-Client-Version, X-Default-Vault-Name, AccessToken, Authorization, Debug, Domain, Token, Share-Token, Lang, Content-Type, Content-Length, Accept")
 
 		if allowedOrigin != "" {
+			if c.Request.URL.Path == "/api/file" {
+				// 只向已允许的来源开放附件分片所需的请求头和响应头。
+				c.Header("Access-Control-Allow-Headers", c.Writer.Header().Get("Access-Control-Allow-Headers")+", Range, If-Range")
+				c.Header("Access-Control-Expose-Headers", "Content-Range, ETag")
+			}
 			c.Header("Access-Control-Allow-Origin", allowedOrigin)
 			// When Access-Control-Allow-Origin is *, Access-Control-Allow-Credentials cannot be true
 			// 当 Access-Control-Allow-Origin 为 * 时，Access-Control-Allow-Credentials 不能为 true

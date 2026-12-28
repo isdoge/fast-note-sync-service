@@ -516,6 +516,14 @@ func (h *FolderWSHandler) FolderDelete(c *pkgapp.WebsocketClient, msg *pkgapp.We
 		PathHash: folder.PathHash,
 		Revision: folder.Revision,
 	}).WithVault(params.Vault).WithContext(params.Context), string(FolderDeleteAck))
+	// 幂等命中（目录已删除或本不存在）说明是客户端丢失 ACK 后的重放：成功回执与当前
+	// 版本照常返回，但不再重复广播，否则对端会收到多次删除。
+	// An idempotent hit (already tombstoned or never existed) is the client replaying
+	// a lost ACK: still return the success ack and current revision, but do not
+	// broadcast again or every peer receives the delete more than once.
+	if folder.Unchanged {
+		return
+	}
 	c.BroadcastResponse(code.Success.WithData(
 		dto.FolderSyncDeleteMessage{
 			Path:             folder.Path,

@@ -24,6 +24,13 @@ const (
 	// ClientReceiveAuth 客户端鉴权接收动作
 	ClientReceiveAuth WebSocketReceiveAction = "Authorization"
 
+	// ClientReceiveSyncRoundDone reports that a whole sync round finished successfully on
+	// the client. Connection-level, user-bound, no vault required. Advertised through the
+	// ClientInfo response (syncRoundReport); clients send it only when advertised.
+	// ClientReceiveSyncRoundDone 客户端上报一整轮同步已成功完成。连接级、绑定当前用户、不要求 vault。
+	// 通过 ClientInfo 应答（syncRoundReport）广告；客户端只在服务端广告后才发送。
+	ClientReceiveSyncRoundDone WebSocketReceiveAction = "SyncRoundDone"
+
 	// ClientInfo client info ack action
 	// ClientInfo 客户端信息确认发送动作
 	ClientInfo WebSocketSendAction = "ClientInfo"

@@ -690,6 +690,7 @@ func enSendDataPayload(action WebSocketSendAction, data any) ([]byte, error) {
 				PipelineWindowUp:                 int32(src.PipelineWindowUp),
 				PipelineWindowDown:               int32(src.PipelineWindowDown),
 				SyncBaselineVersion:              src.SyncBaselineVersion,
+				SyncRoundReport:                  src.SyncRoundReport,
 			}
 			pbMsg.VersionHistory = make([]*v1.HistoricalVersion, len(src.VersionHistory))
 			for i, v := range src.VersionHistory {

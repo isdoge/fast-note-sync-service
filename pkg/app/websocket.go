@@ -304,6 +304,7 @@ type WebsocketClient struct {
 	DiffMergePathsMu    sync.RWMutex              // Mutex lock to prevent concurrency conflicts // 互斥锁，防止并发冲突
 	failCount           atomic.Int32              // Consecutive broadcast failure counter; connection closed when exceeding threshold // 连续广播失败计数器，超过阈值时主动关闭连接
 	lastPongAt          atomic.Int64              // Unix nanosecond timestamp of last received pong; used to detect zombie connections // 最后一次收到 pong 的 Unix 纳秒时间戳，用于检测僵尸连接
+	lastSyncSuccessAt   atomic.Int64              // Unix millisecond timestamp set only by the client's explicit SyncRoundDone report; 0 = never reported on this connection // 仅由客户端明确上报 SyncRoundDone 时写入的 Unix 毫秒时间戳；0 表示本连接尚未上报
 	TokenID             int64                     // Bound Token ID // 绑定的令牌 ID
 	Scope               string                    // Token Scope // 令牌权限范围
 	Vaults              string                    // Restrict Vaults // 限制笔记库
@@ -358,6 +359,20 @@ func (c *WebsocketClient) OfflineSyncStrategy() string {
 	c.infoMu.RLock()
 	defer c.infoMu.RUnlock()
 	return c.offlineSyncStrategy
+}
+
+// MarkSyncRoundSuccess records that the client explicitly reported a fully successful sync
+// round. This is the only writer of lastSyncSuccessAt; single-item commits never touch it.
+// MarkSyncRoundSuccess 记录客户端明确上报的整轮同步成功。它是 lastSyncSuccessAt 的唯一写入点，
+// 单项提交从不触碰该字段。
+func (c *WebsocketClient) MarkSyncRoundSuccess() {
+	c.lastSyncSuccessAt.Store(time.Now().UnixMilli())
+}
+
+// LastSyncSuccessAt returns the client-reported last successful sync round (Unix ms); 0 = never.
+// LastSyncSuccessAt 返回客户端上报的最近一次整轮同步成功时间（Unix 毫秒）；0 表示从未上报。
+func (c *WebsocketClient) LastSyncSuccessAt() int64 {
+	return c.lastSyncSuccessAt.Load()
 }
 
 // UseProtobuf reports whether outbound messages use the protobuf protocol.
@@ -1128,6 +1143,16 @@ type WSClientInfo struct {
 	StartTime     timex.Time      `json:"startTime"`
 	TraceID       string          `json:"traceId"`
 	TokenID       int64           `json:"tokenId"`
+	// LastSeenAt is when this connection last delivered any inbound frame (Unix ms); 0 = never.
+	// It reflects connection liveness, not sync progress.
+	// LastSeenAt 是本连接最近一次收到任何上行帧的时间（Unix 毫秒）；0 表示从未收到。
+	// 它反映连接存活，不代表同步进度。
+	LastSeenAt int64 `json:"lastSeenAt"`
+	// LastSyncSuccessAt is when the client last explicitly reported a fully successful sync
+	// round (Unix ms); 0 = not reported on this connection. Never inferred from single commits.
+	// LastSyncSuccessAt 是客户端最近一次明确上报「整轮同步成功」的时间（Unix 毫秒）；
+	// 0 表示本连接尚未上报。绝不从单项提交推断。
+	LastSyncSuccessAt int64 `json:"lastSyncSuccessAt"`
 }
 
 // GetClients returns information of all currently connected WebSocket clients
@@ -1138,14 +1163,20 @@ func (w *WebsocketServer) GetClients() []WSClientInfo {
 	clients := make([]WSClientInfo, 0, len(w.clients))
 	for _, c := range w.clients {
 		info := WSClientInfo{
-			ClientName:    c.ClientName(),
-			ClientType:    c.ClientType(),
-			ClientVersion: c.ClientVersion(),
-			PlatformInfo:  c.ClientPlatform(),
-			RemoteAddr:    c.remoteAddr,
-			StartTime:     c.StartTime,
-			TraceID:       c.TraceID,
-			TokenID:       c.TokenID,
+			ClientName:        c.ClientName(),
+			ClientType:        c.ClientType(),
+			ClientVersion:     c.ClientVersion(),
+			PlatformInfo:      c.ClientPlatform(),
+			RemoteAddr:        c.remoteAddr,
+			StartTime:         c.StartTime,
+			TraceID:           c.TraceID,
+			TokenID:           c.TokenID,
+			LastSyncSuccessAt: c.lastSyncSuccessAt.Load(),
+		}
+		// A zero lastPongAt (client built without Run/PingLoop) must stay 0, not 1970.
+		// lastPongAt 为零（未经 Run/PingLoop 初始化的客户端）时保持 0，不能变成 1970。
+		if lastSeen := c.lastPongAt.Load(); lastSeen != 0 {
+			info.LastSeenAt = lastSeen / int64(time.Millisecond)
 		}
 		if c.User != nil {
 			info.UID = c.User.ID
@@ -1559,6 +1590,9 @@ func (w *WebsocketServer) ClientInfo(c *WebsocketClient, msg *WebSocketMessage) 
 
 	checkVersionInfo := w.app.CheckVersion(c.ClientVersion())
 	checkVersionInfo.SyncBaselineVersion = acceptedBaseline
+	// Advertise the sync round report action; clients gate SyncRoundDone on this flag.
+	// 广告整轮同步上报动作；客户端据此标志决定是否发送 SyncRoundDone。
+	checkVersionInfo.SyncRoundReport = true
 
 	c.ToResponse(code.Success.WithData(checkVersionInfo), "ClientInfo")
 }
