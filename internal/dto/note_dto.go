@@ -214,6 +214,11 @@ type NoteSyncRequest struct {
 	Notes        []NoteSyncCheckRequest `json:"notes" form:"notes"`                                      // Notes to check // 待检查笔记列表
 	DelNotes     []NoteSyncDelNote      `json:"delNotes" form:"delNotes"`                                // Notes to delete // 待删除笔记列表
 	MissingNotes []NoteSyncDelNote      `json:"missingNotes" form:"missingNotes"`                        // Missing notes // 缺失笔记列表
+	// MirrorInventory marks a full mirror manifest read: returned hashes must use
+	// the canonical UTF-16 scheme even for legacy non-BMP rows not yet realigned.
+	// MirrorInventory 标记镜像全量清单读取：即便库内旧非 BMP 行尚未校正，也返回规范 UTF-16 哈希。
+	MirrorInventory bool   `json:"-" form:"-"`
+	MirrorBuckets   uint64 `json:"-" form:"-"`
 }
 
 // NormalizeSyncBaseline normalizes every baseline-bearing entry of the request.

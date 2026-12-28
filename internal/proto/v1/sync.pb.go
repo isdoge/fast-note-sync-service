@@ -392,8 +392,13 @@ type CheckVersionInfo struct {
 	PipelineWindowUp                 int32                  `protobuf:"varint,16,opt,name=pipelineWindowUp,proto3" json:"pipelineWindowUp,omitempty"`       // Negotiated upload pipeline window; 0 = stop-and-wait // 上行流水线窗口协商值；0 = stop-and-wait
 	PipelineWindowDown               int32                  `protobuf:"varint,17,opt,name=pipelineWindowDown,proto3" json:"pipelineWindowDown,omitempty"`   // Negotiated download pipeline window; 0 = stop-and-wait // 下行流水线窗口协商值；0 = stop-and-wait
 	SyncBaselineVersion              uint32                 `protobuf:"varint,18,opt,name=syncBaselineVersion,proto3" json:"syncBaselineVersion,omitempty"` // Sync baseline version accepted by this connection; 0 = legacy // 本连接实际接受的同步基线版本；0 = 旧模式
-	unknownFields                    protoimpl.UnknownFields
-	sizeCache                        protoimpl.SizeCache
+	// Server accepts the "SyncRoundDone" report action. Clients send it only when true;
+	// older servers omit the field so proto3 decodes it as false.
+	// 服务端接受 "SyncRoundDone" 上报动作。客户端只在该值为 true 时发送；
+	// 旧服务端不带此字段，proto3 解码为 false。
+	SyncRoundReport bool `protobuf:"varint,19,opt,name=syncRoundReport,proto3" json:"syncRoundReport,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *CheckVersionInfo) Reset() {
@@ -550,6 +555,13 @@ func (x *CheckVersionInfo) GetSyncBaselineVersion() uint32 {
 		return x.SyncBaselineVersion
 	}
 	return 0
+}
+
+func (x *CheckVersionInfo) GetSyncRoundReport() bool {
+	if x != nil {
+		return x.SyncRoundReport
+	}
+	return false
 }
 
 type NoteSyncCheckRequest struct {
@@ -6639,7 +6651,7 @@ const file_internal_proto_v1_sync_proto_rawDesc = "" +
 	"\x13syncBaselineVersion\x18\r \x01(\rR\x13syncBaselineVersion\"Y\n" +
 	"\x11HistoricalVersion\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\tR\aversion\x12*\n" +
-	"\x10changelogContent\x18\x02 \x01(\tR\x10changelogContent\"\xbc\a\n" +
+	"\x10changelogContent\x18\x02 \x01(\tR\x10changelogContent\"\xe6\a\n" +
 	"\x10CheckVersionInfo\x12(\n" +
 	"\x0fgithubAvailable\x18\x01 \x01(\bR\x0fgithubAvailable\x12\"\n" +
 	"\fversionIsNew\x18\x02 \x01(\bR\fversionIsNew\x12&\n" +
@@ -6659,7 +6671,8 @@ const file_internal_proto_v1_sync_proto_rawDesc = "" +
 	"\x10syncDownChunkNum\x18\x0f \x01(\x05R\x10syncDownChunkNum\x12*\n" +
 	"\x10pipelineWindowUp\x18\x10 \x01(\x05R\x10pipelineWindowUp\x12.\n" +
 	"\x12pipelineWindowDown\x18\x11 \x01(\x05R\x12pipelineWindowDown\x120\n" +
-	"\x13syncBaselineVersion\x18\x12 \x01(\rR\x13syncBaselineVersion\"\xfe\x01\n" +
+	"\x13syncBaselineVersion\x18\x12 \x01(\rR\x13syncBaselineVersion\x12(\n" +
+	"\x0fsyncRoundReport\x18\x13 \x01(\bR\x0fsyncRoundReport\"\xfe\x01\n" +
 	"\x14NoteSyncCheckRequest\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12\x1a\n" +
 	"\bpathHash\x18\x02 \x01(\tR\bpathHash\x12 \n" +

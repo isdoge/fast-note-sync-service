@@ -11,10 +11,30 @@ cd "/${P_NAME}/" || { echo "Failed to cd to /${P_NAME}/"; exit 1; }
 
 # 创建日志目录和文件
 mkdir -p storage/logs || { echo "Failed to create logs dir"; exit 1; }
-touch storage/logs/c.log || { echo "Failed to create c.log"; exit 1; }
+if [ -f storage/logs/c.log ]; then
+    mv storage/logs/c.log "storage/logs/c_$(date '+%Y%m%d%H%M%S').log" || { echo "Failed to rename log"; exit 1; }
+fi
 
-# 备份旧日志，统一后缀为 .log
-mv storage/logs/c.log "storage/logs/c_$(date '+%Y%m%d%H%M%S').log" || { echo "Failed to rename log"; exit 1; }
+# 使用命名管道 + 信号转发运行程序：
+# 1. docker stop/restart 发给 PID 1 的 SIGTERM/SIGINT 会立即转发给 Go 主进程，触发优雅关闭（避免误报非正常退出）
+# 2. 原地升级 syscall.Exec 复用同一 APP_PID 与标准输出管道，日志继续写入 c.log 与 docker logs
+FIFO="/tmp/fns-log-$$.fifo"
+rm -f "$FIFO"
+mkfifo "$FIFO" || { echo "Failed to create log fifo"; exit 1; }
 
-# 运行程序并记录日志到 c.log
-"/${P_NAME}/${P_BIN}" run 2>&1 | tee storage/logs/c.log
+tee storage/logs/c.log < "$FIFO" &
+TEE_PID=$!
+
+"/${P_NAME}/${P_BIN}" run > "$FIFO" 2>&1 &
+APP_PID=$!
+
+forward_signal() {
+    kill -TERM "$APP_PID" 2>/dev/null || true
+}
+trap forward_signal TERM INT
+
+wait "$APP_PID"
+STATUS=$?
+wait "$TEE_PID" 2>/dev/null || true
+rm -f "$FIFO"
+exit "$STATUS"

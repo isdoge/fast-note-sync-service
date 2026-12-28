@@ -387,6 +387,23 @@ func (s *noteService) realignLegacyContentHash(ctx context.Context, uid int64, n
 	return true, nil
 }
 
+// realignLegacyContentHashBestEffort logs and swallows a failing legacy hash realign;
+// callers keep the normal write/check path. Call only once the request is known to
+// accept the stored content (or is a pure content check), never on a conflict path.
+// realignLegacyContentHashBestEffort 吞掉旧哈希重对齐失败并记录警告；仅在已确认接受
+// 存量内容或纯内容检查时调用，冲突拒绝路径不得调用，以免 530 时改写库内旧哈希。
+func (s *noteService) realignLegacyContentHashBestEffort(ctx context.Context, uid int64, note *domain.Note, method string) {
+	if _, aerr := s.realignLegacyContentHash(ctx, uid, note); aerr != nil {
+		zap.L().Warn("legacy note content hash realign failed",
+			zap.Int64(logger.FieldUID, uid),
+			zap.Int64("noteId", note.ID),
+			zap.String(logger.FieldPath, note.Path),
+			zap.String(logger.FieldMethod, method),
+			zap.Error(aerr),
+		)
+	}
+}
+
 // RealignLegacyContentHash verifies the stored note still holds expectedLegacyHash computed
 // over Unicode code points and atomically replaces it with canonicalHash (UTF-16) in place.
 // RealignLegacyContentHash 校验库内笔记仍持有与码点哈希一致的 expectedLegacyHash 后，
@@ -435,14 +452,19 @@ func (s *noteService) evalUpdateCheck(ctx context.Context, uid int64, note *doma
 			return "Create", nil, nil
 		}
 		if note.ContentHash != params.ContentHash {
-			if _, aerr := s.realignLegacyContentHash(ctx, uid, note); aerr != nil {
-				zap.L().Warn("legacy note content hash realign failed",
-					zap.Int64(logger.FieldUID, uid),
-					zap.Int64("noteId", note.ID),
-					zap.String(logger.FieldPath, note.Path),
-					zap.String(logger.FieldMethod, "NoteService.evalUpdateCheck"),
-					zap.Error(aerr),
-				)
+			// 只有入参哈希能匹配库内正文时才重对齐；内容不同的更新预检与随后的
+			// 条件写冲突不得顺手改写旧码点哈希，仅返回规范视图供调用方比较。
+			// Realign only when the incoming hash matches the stored body; a check
+			// for different content must not rewrite a legacy hash before a conflict
+			// and only returns the canonical view to callers for comparison.
+			noteHash := canonicalizeLegacyNoteHash(note.Content, note.ContentHash)
+			requestHash := canonicalizeLegacyNoteHash(note.Content, params.ContentHash)
+			if noteHash == requestHash {
+				s.realignLegacyContentHashBestEffort(ctx, uid, note, "NoteService.evalUpdateCheck")
+			} else if noteHash != note.ContentHash {
+				noteCopy := *note
+				noteCopy.ContentHash = noteHash
+				note = &noteCopy
 			}
 		}
 		noteDTO := s.domainToDTO(note)
@@ -537,29 +559,26 @@ func (s *noteService) ModifyOrCreate(ctx context.Context, uid int64, params *dto
 				return nil, code.ErrorNoteExist
 			}
 
-			if note.Action != domain.NoteActionDelete && note.ContentHash != contentHash {
-				if _, aerr := s.realignLegacyContentHash(ctx, uid, note); aerr != nil {
-					zap.L().Warn("legacy note content hash realign failed",
-						zap.Int64(logger.FieldUID, uid),
-						zap.Int64("noteId", note.ID),
-						zap.String(logger.FieldPath, note.Path),
-						zap.String(logger.FieldMethod, "NoteService.ModifyOrCreate"),
-						zap.Error(aerr),
-					)
-				}
-			}
+			// Compare using the canonical view of the stored row as well, so an old
+			// codepoint hash from a prior CLI write behaves exactly like a UTF-16 hash
+			// even if the in-place realign could not run in this attempt.
+			// 比较时也使用库内行的规范视图，旧 CLI 写入的码点哈希即使本次未完成原地校正，
+			// 也与 UTF-16 哈希表现一致。
+			noteHash := canonicalizeLegacyNoteHash(note.Content, note.ContentHash)
 
 			// Check if content is consistent, excluding notes marked as deleted
-			if mtimeCheck && note.Action != domain.NoteActionDelete && note.Mtime == params.Mtime && note.ContentHash == contentHash {
+			if mtimeCheck && note.Action != domain.NoteActionDelete && note.Mtime == params.Mtime && noteHash == contentHash {
 				// 幂等短路：内容与 mtime 均一致，无需写库。必须返回有效 DTO——
 				// 调用方无条件访问 note 的字段，返回 nil 会导致空指针 panic。
 				// Must return a valid DTO: the caller unconditionally dereferences
 				// note fields; returning nil panics.
+				s.realignLegacyContentHashBestEffort(ctx, uid, note, "NoteService.ModifyOrCreate")
 				return &result{isNew: isNew, dto: s.domainToDTO(note)}, nil
 			}
 			// If content is consistent but modification time is different, only update modification time
 			// 检查内容是否一致但修改时间不同，则只更新修改时间（墓碑记录不走此分支，须经下方墓碑闸门）
-			if mtimeCheck && note.Action != domain.NoteActionDelete && note.Mtime < params.Mtime && note.ContentHash == contentHash {
+			if mtimeCheck && note.Action != domain.NoteActionDelete && note.Mtime < params.Mtime && noteHash == contentHash {
+				s.realignLegacyContentHashBestEffort(ctx, uid, note, "NoteService.ModifyOrCreate")
 				err := s.noteRepo.UpdateActionMtime(ctx, domain.NoteActionModify, params.Mtime, note.ID, uid)
 				if err != nil {
 					return nil, code.ErrorDBQuery.WithDetails(err.Error())
@@ -594,7 +613,7 @@ func (s *noteService) ModifyOrCreate(ctx context.Context, uid int64, params *dto
 				// 都无法证明晚于删除时刻（含容差）。内容不同说明客户端有服务端未见过的
 				// 修改，按正常上传复活，避免调用方补发删除导致这份修改丢失。
 				// 典型场景：客户端本地状态失效后全量重报历史文件，把服务端删除顶回来。
-				hashMatches := note.ContentHash == contentHash || (params.ContentHash != contentHash && note.ContentHash == params.ContentHash)
+				hashMatches := noteHash == contentHash || (params.ContentHash != contentHash && noteHash == params.ContentHash)
 				if hashMatches && isStaleRevive(params.Mtime, params.Ctime, note.UpdatedTimestamp) {
 					zap.L().Info("stale revive rejected",
 						zap.Int64(logger.FieldUID, uid),
@@ -654,8 +673,12 @@ func (s *noteService) ModifyOrCreate(ctx context.Context, uid int64, params *dto
 					// Only a client that carried a trusted content baseline can be told
 					// "both modified"; without one the honest reason is revision_changed.
 					reason := dto.BaselineRejectRevisionMoved
-					if params.Baseline.HasBase && latest.ContentHash != params.Baseline.BaseHash {
-						reason = dto.BaselineRejectBothModified
+					if params.Baseline.HasBase {
+						latestHash := canonicalizeLegacyNoteHash(latest.Content, latest.ContentHash)
+						baseHash := canonicalizeLegacyNoteHash(latest.Content, params.Baseline.BaseHash)
+						if latestHash != baseHash {
+							reason = dto.BaselineRejectBothModified
+						}
 					}
 					return nil, newBaselineConflict(reason, latest)
 				}
@@ -801,7 +824,13 @@ func (s *noteService) Delete(ctx context.Context, uid int64, params *dto.NoteDel
 	// carries a matching revision (and matching content hash); otherwise reject with a
 	// conflict and keep the server row live.
 	if params.Baseline != nil {
-		if err := checkBaselineDelete(params.Baseline, note.Revision, note.ContentHash, func(reason string) error {
+		// 旧 CLI 写入的非 BMP 笔记可能仍存着码点哈希；条件删除与清单一样按规范哈希比较。
+		// Legacy CLI non-BMP rows may still store a codepoint hash; conditional delete
+		// compares canonical hashes just like the mirror manifest.
+		checkedBaseline := *params.Baseline
+		currentHash := canonicalizeLegacyNoteHash(note.Content, note.ContentHash)
+		checkedBaseline.BaseHash = canonicalizeLegacyNoteHash(note.Content, checkedBaseline.BaseHash)
+		if err := checkBaselineDelete(&checkedBaseline, note.Revision, currentHash, func(reason string) error {
 			return baselineConflictFromNote(reason, note)
 		}); err != nil {
 			return nil, err
@@ -1179,14 +1208,34 @@ func (s *noteService) ListByLastTime(ctx context.Context, uid int64, params *dto
 		return nil, code.ErrorDBQuery.WithDetails(err.Error())
 	}
 
+	mirrorInventory := params.MirrorInventory
 	var results []*dto.NoteDTO
 	cacheList := make(map[string]bool)
 	for _, note := range notes {
 		if cacheList[note.Path] {
 			continue
 		}
-		results = append(results, s.domainToDTO(note))
 		cacheList[note.Path] = true
+		// 局部恢复先筛桶再读正文，避免每次复查都加载整个库。
+		if mirrorInventory && params.MirrorBuckets != 0 && params.MirrorBuckets&(uint64(1)<<util.MirrorPathBucket(note.Path)) == 0 {
+			continue
+		}
+		if mirrorInventory && note.Action != domain.NoteActionDelete {
+			full, err := s.noteRepo.GetByID(ctx, note.ID, uid)
+			if err != nil {
+				return nil, code.ErrorDBQuery.WithDetails(err.Error())
+			}
+			// 元数据查询与正文读取之间若发生修改，不能拼接两个版本。
+			if full == nil || full.Path != note.Path || full.Revision != note.Revision || full.Action != note.Action || full.VaultID != note.VaultID {
+				return nil, code.ErrorNoteListFailed
+			}
+			view := *note
+			view.Content = ""
+			view.ContentHash = canonicalizeLegacyNoteHash(full.Content, full.ContentHash)
+			results = append(results, s.domainToDTO(&view))
+			continue
+		}
+		results = append(results, s.domainToDTO(note))
 	}
 
 	return results, nil

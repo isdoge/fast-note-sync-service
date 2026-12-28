@@ -149,6 +149,39 @@ func (h *NoteHandler) List(c *gin.Context) {
 		return
 	}
 
+	if c.Query("mirror") == "1" {
+		bucketMask, filterBuckets, includeDeleted, err := parseMirrorQuery(c)
+		if err != nil {
+			response.ToResponse(code.ErrorInvalidParams.WithDetails(err.Error()))
+			return
+		}
+		rows, err := h.App.GetNoteService(h.getClientInfo(c)).ListByLastTime(c.Request.Context(), uid, &dto.NoteSyncRequest{Vault: params.Vault, LastTime: mirrorInventoryLastTime, MirrorInventory: true, MirrorBuckets: bucketMask})
+		if err != nil {
+			h.logError(c.Request.Context(), "NoteHandler.List.Mirror", err)
+			apperrors.ErrorResponse(c, err)
+			return
+		}
+		items := make([]gin.H, 0, len(rows))
+		for _, row := range rows {
+			item, ok := mirrorNoteItem(row)
+			if !ok {
+				h.logError(c.Request.Context(), "NoteHandler.List.Mirror", errMirrorMissingRevision)
+				response.ToResponse(code.ErrorNoteListFailed.WithDetails(errMirrorMissingRevision.Error()))
+				return
+			}
+			if !mirrorPathIncluded(row.Path, bucketMask, filterBuckets) {
+				continue
+			}
+			if row.Action == "delete" && !includeDeleted {
+				continue
+			}
+			items = append(items, item)
+		}
+		c.Header("Cache-Control", "no-store")
+		response.ToResponse(code.Success.WithData(mirrorData(params.Vault, dto.SyncConflictKindNote, includeDeleted, items)))
+		return
+	}
+
 	// Get request context
 	// 获取请求上下文
 	ctx := c.Request.Context()

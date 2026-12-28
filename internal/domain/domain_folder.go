@@ -60,6 +60,11 @@ type FolderRepository interface {
 	// Create 创建文件夹
 	Create(ctx context.Context, folder *Folder, uid int64) (*Folder, error)
 
+	// CreateIfAbsent atomically creates the folder only while no row exists for its
+	// path; otherwise returns the existing latest row with created=false.
+	// CreateIfAbsent 仅当路径尚不存在任何行时原子创建目录；否则返回当前最新行且 created=false。
+	CreateIfAbsent(ctx context.Context, folder *Folder, uid int64) (*Folder, bool, error)
+
 	// Update 更新文件夹
 	Update(ctx context.Context, folder *Folder, uid int64) (*Folder, error)
 

@@ -102,6 +102,11 @@ func NewApp(cfg *AppConfig, logger *zap.Logger, db *gorm.DB, efs embed.FS) (*App
 
 	// 4. Initialize Services (needs app context for some reason? No, it's just wiring)
 	a.Services = initServices(cfg, infra, repos, logger)
+	if a.Services != nil && a.HealthService != nil {
+		if err := a.HealthService.Start(); err != nil {
+			logger.Warn("failed to initialize integrity health marker", zap.Error(err))
+		}
+	}
 
 	// Record the startup config fingerprint so the config-file watcher can decide
 	// later whether a change needs a full server rebuild or can be applied in place.
@@ -935,6 +940,14 @@ func (a *App) Shutdown(ctx context.Context) error {
 		a.logger.Warn("App container shutdown completed with errors",
 			zap.Int("errorCount", len(errs)))
 		return fmt.Errorf("shutdown completed with %d errors: %v", len(errs), errs)
+	}
+
+	// Clear the dirty-shutdown marker only after all pending writes finished cleanly.
+	// 仅在必要写入完成后清除非正常退出标记。
+	if a.Services != nil && a.HealthService != nil {
+		if err := a.HealthService.MarkCleanShutdown(); err != nil {
+			a.logger.Warn("Failed to clear integrity shutdown marker", zap.Error(err))
+		}
 	}
 
 	a.logger.Info("App container shutdown completed successfully")

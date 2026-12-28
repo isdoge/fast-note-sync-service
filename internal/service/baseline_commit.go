@@ -60,7 +60,7 @@ func baselineConflictFromNote(reason string, note *domain.Note) error {
 		conflict.ServerDeleted = note.Action == domain.NoteActionDelete
 		conflict.ServerActive = !conflict.ServerDeleted
 		conflict.ServerRevision = note.Revision
-		conflict.ServerHash = note.ContentHash
+		conflict.ServerHash = canonicalizeLegacyNoteHash(note.Content, note.ContentHash)
 	}
 	return conflict
 }

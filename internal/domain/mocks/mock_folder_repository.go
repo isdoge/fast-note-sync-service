@@ -55,6 +55,14 @@ func (m *MockFolderRepository) Create(ctx context.Context, folder *domain.Folder
 	return args.Get(0).(*domain.Folder), args.Error(1)
 }
 
+func (m *MockFolderRepository) CreateIfAbsent(ctx context.Context, folder *domain.Folder, uid int64) (*domain.Folder, bool, error) {
+	args := m.Called(ctx, folder, uid)
+	if args.Get(0) == nil {
+		return nil, args.Bool(1), args.Error(2)
+	}
+	return args.Get(0).(*domain.Folder), args.Bool(1), args.Error(2)
+}
+
 func (m *MockFolderRepository) Update(ctx context.Context, folder *domain.Folder, uid int64) (*domain.Folder, error) {
 	args := m.Called(ctx, folder, uid)
 	if args.Get(0) == nil {

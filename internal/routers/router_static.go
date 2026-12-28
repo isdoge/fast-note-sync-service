@@ -137,7 +137,7 @@ func registerStaticFiles(r *gin.Engine, frontendFiles embed.FS, appContainer *ap
 			PathHash: util.EncodeHash32(filepathParam),
 		}
 
-		savePath, contentType, mtime, etag, fileName, err := fileSvc.GetContentInfo(ctx, uid, params)
+		savePath, contentType, mtime, etag, fileName, _, _, err := fileSvc.GetContentInfo(ctx, uid, params)
 		if err != nil {
 			c.AbortWithStatus(http.StatusNotFound)
 			return

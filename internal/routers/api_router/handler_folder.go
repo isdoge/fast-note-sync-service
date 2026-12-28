@@ -66,6 +66,42 @@ func (h *FolderHandler) List(c *gin.Context) {
 	}
 
 	uid := pkgapp.GetUID(c)
+	if c.Query("mirror") == "1" {
+		if uid == 0 {
+			response.ToResponse(code.ErrorInvalidUserAuthToken)
+			return
+		}
+		bucketMask, filterBuckets, includeDeleted, err := parseMirrorQuery(c)
+		if err != nil {
+			response.ToResponse(code.ErrorInvalidParams.WithDetails(err.Error()))
+			return
+		}
+		rows, err := h.App.GetFolderService(h.getClientInfo(c)).ListByUpdatedTimestamp(c.Request.Context(), uid, params.Vault, mirrorInventoryLastTime)
+		if err != nil {
+			apperrors.ErrorResponse(c, err)
+			return
+		}
+		items := make([]gin.H, 0, len(rows))
+		for _, row := range rows {
+			item, ok := mirrorFolderItem(row)
+			if !ok {
+				h.App.Logger().Error("FolderHandler.List.Mirror", zap.Error(errMirrorMissingRevision))
+				response.ToResponse(code.ErrorFolderListFailed.WithDetails(errMirrorMissingRevision.Error()))
+				return
+			}
+			if !mirrorPathIncluded(row.Path, bucketMask, filterBuckets) {
+				continue
+			}
+			if row.Action == "delete" && !includeDeleted {
+				continue
+			}
+			items = append(items, item)
+		}
+		c.Header("Cache-Control", "no-store")
+		response.ToResponse(code.Success.WithData(mirrorData(params.Vault, dto.SyncConflictKindFolder, includeDeleted, items)))
+		return
+	}
+
 	res, err := h.App.GetFolderService(h.getClientInfo(c)).List(c.Request.Context(), uid, params)
 	if err != nil {
 		apperrors.ErrorResponse(c, err)
@@ -107,8 +143,13 @@ func (h *FolderHandler) Create(c *gin.Context) {
 	params.Path = cleaned
 
 	uid := pkgapp.GetUID(c)
+	params.Baseline = dto.BuildBaselineCommit(params.BaseHash, params.BaseHashMissing, params.BaseRevision, params.IsConflictResolved)
 	res, err := h.App.GetFolderService(h.getClientInfo(c)).UpdateOrCreate(c.Request.Context(), uid, params)
 	if err != nil {
+		if conflict, ok := baselineConflictOf(err); ok {
+			h.respondBaselineConflict(c, uid, dto.SyncConflictKindFolder, params.Vault, params.Path, params.PathHash, params.BaseHash, conflict)
+			return
+		}
 		apperrors.ErrorResponse(c, err)
 		return
 	}
@@ -159,13 +200,21 @@ func (h *FolderHandler) Delete(c *gin.Context) {
 	params.Path = cleaned
 
 	uid := pkgapp.GetUID(c)
+	params.Baseline = dto.BuildBaselineCommit(params.BaseHash, params.BaseHashMissing, params.BaseRevision, false)
 	res, err := h.App.GetFolderService(h.getClientInfo(c)).Delete(c.Request.Context(), uid, params)
 	if err != nil {
+		if conflict, ok := baselineConflictOf(err); ok {
+			h.respondBaselineConflict(c, uid, dto.SyncConflictKindFolder, params.Vault, params.Path, params.PathHash, params.BaseHash, conflict)
+			return
+		}
 		apperrors.ErrorResponse(c, err)
 		return
 	}
 
 	response.ToResponse(code.Success)
+	if params.Baseline != nil && res.Unchanged {
+		return
+	}
 	// Same broadcast shape as the WebSocket delete path (see FolderDelete).
 	// 广播结构与 WebSocket 删除路径一致（见 FolderDelete）。
 	h.WSS.BroadcastToUser(uid, code.Success.WithData(dto.FolderSyncDeleteMessage{

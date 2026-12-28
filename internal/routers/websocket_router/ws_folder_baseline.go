@@ -58,7 +58,9 @@ func (h *FolderWSHandler) doFolderSyncBaseline(c *pkgapp.WebsocketClient, params
 
 	serverByPath := make(map[string]*dto.FolderDTO, len(list))
 	for _, f := range list {
-		if prev, ok := serverByPath[f.Path]; !ok || f.UpdatedTimestamp > prev.UpdatedTimestamp {
+		prev, ok := serverByPath[f.Path]
+		if !ok || f.UpdatedTimestamp > prev.UpdatedTimestamp ||
+			(f.UpdatedTimestamp == prev.UpdatedTimestamp && f.ID > prev.ID) {
 			serverByPath[f.Path] = f
 		}
 	}
@@ -164,7 +166,21 @@ func (h *FolderWSHandler) doFolderSyncBaseline(c *pkgapp.WebsocketClient, params
 				// 清单查询后才出现的目录还未标记为 handled，由下方循环回传当前版本。
 				// A folder created since the lookup is still unhandled. Queue its revision below.
 				serverByPath[path] = folder
+				break
 			}
+			// 真实写入（新建或墓碑复活）与 FolderModify 一致：立即广播，在线对端才会
+			// 创建目录；只写库不广播时，对端要等下一轮全量同步才能看到空目录。
+			// A real write (create or tombstone revive) broadcasts immediately like
+			// FolderModify so online peers create the folder; the write alone would
+			// leave the empty folder invisible until their next full sync.
+			c.BroadcastResponse(code.Success.WithData(dto.FolderSyncModifyMessage{
+				Path:             folder.Path,
+				PathHash:         folder.PathHash,
+				Ctime:            folder.Ctime,
+				Mtime:            folder.Mtime,
+				UpdatedTimestamp: folder.UpdatedTimestamp,
+				Revision:         folder.Revision,
+			}).WithVault(params.Vault).WithContext(params.Context), true, FolderSyncModify)
 		case baselineActionDelete:
 			if !hasWritePermission {
 				break

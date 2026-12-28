@@ -2,6 +2,7 @@ package api_router
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"github.com/haierkeys/fast-note-sync-service/internal/domain"
 	"github.com/haierkeys/fast-note-sync-service/internal/dto"
 	"github.com/haierkeys/fast-note-sync-service/internal/middleware"
+	"github.com/haierkeys/fast-note-sync-service/internal/service"
 	pkgapp "github.com/haierkeys/fast-note-sync-service/pkg/app"
 	"github.com/haierkeys/fast-note-sync-service/pkg/code"
 	apperrors "github.com/haierkeys/fast-note-sync-service/pkg/errors"
@@ -67,6 +69,39 @@ func (h *FileHandler) List(c *gin.Context) {
 		return
 	}
 
+	if c.Query("mirror") == "1" {
+		bucketMask, filterBuckets, includeDeleted, err := parseMirrorQuery(c)
+		if err != nil {
+			response.ToResponse(code.ErrorInvalidParams.WithDetails(err.Error()))
+			return
+		}
+		rows, err := h.App.GetFileService(h.getClientInfo(c)).ListByLastTime(c.Request.Context(), uid, &dto.FileSyncRequest{Vault: params.Vault, LastTime: mirrorInventoryLastTime})
+		if err != nil {
+			h.logError(c.Request.Context(), "FileHandler.List.Mirror", err)
+			apperrors.ErrorResponse(c, err)
+			return
+		}
+		items := make([]gin.H, 0, len(rows))
+		for _, row := range rows {
+			item, ok := mirrorFileItem(row)
+			if !ok {
+				h.logError(c.Request.Context(), "FileHandler.List.Mirror", errMirrorMissingRevision)
+				response.ToResponse(code.ErrorFileListFailed.WithDetails(errMirrorMissingRevision.Error()))
+				return
+			}
+			if !mirrorPathIncluded(row.Path, bucketMask, filterBuckets) {
+				continue
+			}
+			if row.Action == "delete" && !includeDeleted {
+				continue
+			}
+			items = append(items, item)
+		}
+		c.Header("Cache-Control", "no-store")
+		response.ToResponse(code.Success.WithData(mirrorData(params.Vault, dto.SyncConflictKindFile, includeDeleted, items)))
+		return
+	}
+
 	// Get request context
 	// 获取请求上下文
 	ctx := c.Request.Context()
@@ -94,6 +129,21 @@ func (h *FileHandler) List(c *gin.Context) {
 // @Router /api/file [get]
 func (h *FileHandler) GetInfo(c *gin.Context) {
 	response := pkgapp.NewResponse(c)
+
+	// 带 rangeRevision 的分片下载请求：整个应答一律 no-store，在入口统一设置，让后续每条出口
+	// （参数校验失败、鉴权失败、一般错误、412、404、206/200、ServeContent 自己写的 416）都被覆盖，
+	// 而不是在各分支逐处补。分片是短期中间数据，任何缓存长期保存某一版分片都可能与另一版拼接。
+	// 看原始 query 而不是绑定结果：绑定失败时 params 可能未填充，但请求确实带了该参数。
+	// A chunked-download request carrying rangeRevision answers no-store throughout. Set it once
+	// up front so every exit below is covered (validation failure, auth failure, generic error,
+	// 412, 404, 206/200, and the 416 ServeContent writes itself) instead of patching each branch.
+	// Slices are short-lived: a cache that keeps one revision's slice could splice it with another.
+	// Inspect the raw query, not the bound struct: on bind failure params may be unfilled though
+	// the request did carry the parameter.
+	if _, ok := c.GetQuery("rangeRevision"); ok {
+		c.Header("Cache-Control", "no-store")
+	}
+
 	params := &dto.FileGetRequest{}
 
 	// Parameter binding and validation
@@ -121,39 +171,109 @@ func (h *FileHandler) GetInfo(c *gin.Context) {
 	ctx := c.Request.Context()
 
 	fileSvc := h.App.GetFileService(h.getClientInfo(c))
-	savePath, contentType, mtime, etag, fileName, err := fileSvc.GetContentInfo(ctx, uid, params)
+	savePath, contentType, mtime, etag, fileName, revision, file, err := fileSvc.GetContentInfo(ctx, uid, params)
 	if err != nil {
+		if errors.Is(err, service.ErrRangeRevisionMismatch) {
+			// 分片下载钉版本失败：文件在两次 Range 之间被改动。回 HTTP 412 让客户端整体重取。
+			// Revision pin for chunked download failed: the file changed between two Range
+			// requests. Answer HTTP 412 so the client refetches whole.
+			c.AbortWithStatus(http.StatusPreconditionFailed)
+			return
+		}
+		// 带 rangeRevision 时开文件发生在 service 锁内；开失败（磁盘文件丢失）与旧路径
+		// Handler 自己 os.Open 失败同样回 404。
+		// With rangeRevision the open happens inside the service lock; a failed open (file
+		// missing on disk) maps to 404 exactly like the legacy path's own os.Open failure.
+		if params.RangeRevision != "" && errors.Is(err, os.ErrNotExist) {
+			h.logError(ctx, "FileHandler.GetContent.Open", err)
+			c.AbortWithStatus(http.StatusNotFound)
+			return
+		}
 		h.logError(ctx, "FileHandler.GetContent", err)
 		response.ToResponse(code.Failed.WithDetails(err.Error()))
 		return
 	}
 
-	// Open file for zero-copy serving
-	file, err := os.Open(savePath)
-	if err != nil {
-		h.logError(ctx, "FileHandler.GetContent.Open", err)
-		c.AbortWithStatus(http.StatusNotFound)
-		return
+	// 带 rangeRevision 的请求：service 已在与写入路径同一把按路径互斥锁内完成查库、版本核对和
+	// os.Open，返回的句柄就是查到版本那份 inode，这里不再自己打开。
+	// With rangeRevision the service already loaded the row, checked the revision and called
+	// os.Open inside the same per-path mutex the write path holds, so the returned handle is the
+	// inode of the revision that was looked up; do not reopen it here.
+	if params.RangeRevision != "" {
+		etag = `"` + "fns-rev-" + revision + `"`
+	} else {
+		// 旧请求：service 不打开文件，这里按原行为自己打开。
+		// Legacy request: the service does not open the file; open it here as before.
+		// Open file for zero-copy serving
+		file, err = os.Open(savePath)
+		if err != nil {
+			h.logError(ctx, "FileHandler.GetContent.Open", err)
+			c.AbortWithStatus(http.StatusNotFound)
+			return
+		}
+		// #342 S-22：该端点需要用户令牌鉴权，附件是私有资源，禁止 CDN/代理等共享缓存
+		// 存储（否则令牌撤销后缓存期内仍可取回文件）。浏览器本地缓存保留一年——
+		// Obsidian 的云预览依赖它。s-maxage 一并去掉：private 下它无意义。
+		// #342 S-22: this endpoint requires an authenticated user token, attachments are
+		// private resources; shared caches (CDN/proxies) must not store them (otherwise the
+		// file stays retrievable within the cache window after token revocation). Keep a
+		// year of browser-local caching — Obsidian's cloud preview relies on it.
+		c.Header("Cache-Control", "private, max-age=31536000, must-revalidate")
 	}
 	defer file.Close()
 
+	// 带 rangeRevision 的分片下载：强 ETag 固定为 "fns-rev-<revision>"（含双引号）。客户端后续
+	// 分片带 If-Range 时，http.ServeContent 只在 ETag 严格相等时才返回 206，否则回落到 200
+	// 全量——这样同长度但内容不同的改动不会被误判成同一版本而混片。旧请求不带该参数，沿用原 ETag。
+	// Chunked download with rangeRevision: the strong ETag is pinned to "fns-rev-<revision>"
+	// (quotes included). On later slices http.ServeContent answers 206 only while If-Range matches
+	// it exactly, otherwise it falls back to a full 200 — so a same-length modification is never
+	// mistaken for the same revision and spliced in. Legacy requests keep the original ETag.
+	//
 	// Set response headers
+	// 设置响应头
 	if contentType != "" {
 		c.Header("Content-Type", contentType)
 	}
-	// #342 S-22：该端点需要用户令牌鉴权，附件是私有资源，禁止 CDN/代理等共享缓存
-	// 存储（否则令牌撤销后缓存期内仍可取回文件）。浏览器本地缓存保留一年——
-	// Obsidian 的云预览依赖它。s-maxage 一并去掉：private 下它无意义。
-	// #342 S-22: this endpoint requires an authenticated user token, attachments are
-	// private resources; shared caches (CDN/proxies) must not store them (otherwise the
-	// file stays retrievable within the cache window after token revocation). Keep a
-	// year of browser-local caching — Obsidian's cloud preview relies on it.
-	c.Header("Cache-Control", "private, max-age=31536000, must-revalidate")
 	if etag != "" {
 		c.Header("ETag", etag)
 	}
 
-	http.ServeContent(c.Writer, c.Request, fileName, time.UnixMilli(mtime), file)
+	// 带 rangeRevision 时包一层 writer：ServeContent 对无法满足的 Range 走 serveError，会主动删掉
+	// Cache-Control（Go 1.23 起默认行为，GODEBUG=httpservecontentkeepheaders 是进程级开关，不能
+	// 为单个端点打开）。包装器在写出 416 时把入口设置的 no-store 补回去；其它状态码原样透传，
+	// 206/200 路径不受影响。旧请求不包装，行为完全不变。
+	// With rangeRevision, wrap the writer: ServeContent answers an unsatisfiable Range through
+	// serveError, which deletes Cache-Control (the default since Go 1.23; the
+	// httpservecontentkeepheaders GODEBUG is process-wide and must not be flipped for one
+	// endpoint). The wrapper re-applies the no-store set at entry when a 416 is written; every
+	// other status passes through, so 206/200 are unaffected. Legacy requests are not wrapped.
+	w := http.ResponseWriter(c.Writer)
+	if params.RangeRevision != "" {
+		w = keepCacheControlWriter{ResponseWriter: c.Writer, cacheControl: c.Writer.Header().Get("Cache-Control")}
+	}
+	http.ServeContent(w, c.Request, fileName, time.UnixMilli(mtime), file)
+}
+
+// keepCacheControlWriter 在写出 416 时补回 Cache-Control。
+// ServeContent 对无法满足的 Range 走 serveError：先 Del("Cache-Control")，再 WriteHeader(416)。
+// 删除发生在 WriteHeader 之前，而 header 真正发出是在 WriteHeader 内部，所以在 WriteHeader
+// 拦截 416 并重新 Set 即可让 no-store 随应答发出。其它状态码原样透传。
+// keepCacheControlWriter restores Cache-Control when a 416 is written.
+// ServeContent answers an unsatisfiable Range through serveError, which Del("Cache-Control")s
+// first and then calls WriteHeader(416). Headers are actually sent inside WriteHeader, so
+// re-setting Cache-Control on the way into a 416 makes no-store go out with the response.
+// Every other status passes through untouched.
+type keepCacheControlWriter struct {
+	http.ResponseWriter
+	cacheControl string
+}
+
+func (w keepCacheControlWriter) WriteHeader(code int) {
+	if code == http.StatusRequestedRangeNotSatisfiable {
+		w.ResponseWriter.Header().Set("Cache-Control", w.cacheControl)
+	}
+	w.ResponseWriter.WriteHeader(code)
 }
 
 // GetSharedContent retrieves shared file content

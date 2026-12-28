@@ -80,7 +80,7 @@ func TestSyncLogRepository_ConcurrentFirstUseInitializesTable(t *testing.T) {
 			defer wg.Done()
 			<-start
 			if i%2 == 0 {
-				_, _, err := repo.List(context.Background(), uid, "", "", 1, 20)
+				_, _, err := repo.List(context.Background(), uid, 0, "", "", "", 1, 20)
 				errs <- err
 				return
 			}
@@ -108,7 +108,43 @@ func TestSyncLogRepository_ConcurrentFirstUseInitializesTable(t *testing.T) {
 	}
 	require.Zero(t, failures, "all concurrent first-use calls must succeed")
 
-	_, total, err := repo.List(context.Background(), uid, "", "", 1, workers)
+	_, total, err := repo.List(context.Background(), uid, 0, "", "", "", 1, workers)
 	require.NoError(t, err)
 	require.EqualValues(t, workers/2, total)
+}
+
+func TestSyncLogRepository_FilterByVaultAndKeyword(t *testing.T) {
+	daoInst, cleanup := setupSyncLogTestEnv(t)
+	defer cleanup()
+
+	repo := NewSyncLogRepository(daoInst)
+	const uid = int64(8)
+	ctx := context.Background()
+
+	require.NoError(t, repo.CreateBatch(ctx, []*domain.SyncLog{
+		{UID: uid, VaultID: 1, Type: domain.SyncLogTypeNote, Action: domain.SyncLogActionModify, Path: "notes/alpha.md", PathHash: "h1", ClientName: "MacBook-Air", ClientType: "obsidianPlugin", Status: 1},
+		{UID: uid, VaultID: 1, Type: domain.SyncLogTypeFile, Action: domain.SyncLogActionCreate, Path: "assets/photo.png", PathHash: "h2", ClientName: "Vivo-Phone", ClientType: "obsidianPlugin", Status: 1},
+		{UID: uid, VaultID: 2, Type: domain.SyncLogTypeNote, Action: domain.SyncLogActionModify, Path: "notes/alpha.md", PathHash: "h3", ClientName: "MacBook-Air", ClientType: "obsidianPlugin", Status: 1},
+	}, uid))
+
+	// Filter by device name (case-insensitive)
+	list, total, err := repo.List(ctx, uid, 1, "", "", "macbook", 1, 20)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, total)
+	require.Len(t, list, 1)
+	require.Equal(t, "MacBook-Air", list[0].ClientName)
+
+	// Filter by path keyword across vault 1
+	list, total, err = repo.List(ctx, uid, 1, "", "", "photo", 1, 20)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, total)
+	require.Len(t, list, 1)
+	require.Equal(t, "Vivo-Phone", list[0].ClientName)
+
+	// Vault scoping isolates vault 2 accurately in SQL total
+	list, total, err = repo.List(ctx, uid, 2, "", "", "alpha", 1, 20)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, total)
+	require.Len(t, list, 1)
+	require.EqualValues(t, 2, list[0].VaultID)
 }

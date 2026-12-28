@@ -88,20 +88,29 @@ type SettingService interface {
 	// WithClient sets client info
 	// WithClient 设置客户端信息
 	WithClient(clientType, name, version string) SettingService
+
+	// SetSettingHistoryRepo attaches an optional setting history repository for version snapshots.
+	// SetSettingHistoryRepo 挂载可选的配置历史仓储，用于保存每次配置修改的历史快照。
+	SetSettingHistoryRepo(repo domain.SettingHistoryRepository)
 }
 
 // settingService implementation of SettingService interface
 // settingService 实现 SettingService 接口
 type settingService struct {
-	settingRepo    domain.SettingRepository // Setting repository // 配置仓库
-	vaultService   VaultService             // Vault service // 仓库服务
-	syncLogService SyncLogService           // Sync log service // 同步日志服务
-	sf             *singleflight.Group      // Singleflight group // 并发请求合并组
-	clientType     string                   // Client type // 客户端类型
-	clientName     string                   // Client name // 客户端名称
-	clientVer      string                   // Client version // 客户端版本
-	config         *ServiceConfig           // Service configuration // 服务配置
-	onVaultUpdated func(uid, vaultID int64) // Native-directory hook // 本地目录变更通知钩子
+	settingRepo        domain.SettingRepository        // Setting repository // 配置仓库
+	settingHistoryRepo domain.SettingHistoryRepository // Optional setting history repository // 配置历史仓库
+	vaultService       VaultService                    // Vault service // 仓库服务
+	syncLogService     SyncLogService                  // Sync log service // 同步日志服务
+	sf                 *singleflight.Group             // Singleflight group // 并发请求合并组
+	clientType         string                          // Client type // 客户端类型
+	clientName         string                          // Client name // 客户端名称
+	clientVer          string                          // Client version // 客户端版本
+	config             *ServiceConfig                  // Service configuration // 服务配置
+	onVaultUpdated     func(uid, vaultID int64)        // Native-directory hook // 本地目录变更通知钩子
+}
+
+func (s *settingService) SetSettingHistoryRepo(repo domain.SettingHistoryRepository) {
+	s.settingHistoryRepo = repo
 }
 
 func (s *settingService) setVaultMutationHook(fn func(uid, vaultID int64)) {
@@ -124,15 +133,16 @@ func NewSettingService(settingRepo domain.SettingRepository, vaultSvc VaultServi
 // WithClient 设置客户端信息，返回新 SettingService 实例
 func (s *settingService) WithClient(clientType, name, version string) SettingService {
 	return &settingService{
-		settingRepo:    s.settingRepo,
-		vaultService:   s.vaultService,
-		syncLogService: s.syncLogService,
-		sf:             s.sf,
-		clientType:     clientType,
-		clientName:     name,
-		clientVer:      version,
-		config:         s.config,
-		onVaultUpdated: s.onVaultUpdated,
+		settingRepo:        s.settingRepo,
+		settingHistoryRepo: s.settingHistoryRepo,
+		vaultService:       s.vaultService,
+		syncLogService:     s.syncLogService,
+		sf:                 s.sf,
+		clientType:         clientType,
+		clientName:         name,
+		clientVer:          version,
+		config:             s.config,
+		onVaultUpdated:     s.onVaultUpdated,
 	}
 }
 
@@ -355,6 +365,9 @@ func (s *settingService) ModifyOrCreate(ctx context.Context, uid int64, params *
 				}
 			}
 
+			// Record setting history snapshot // 记录配置历史快照
+			recordSettingHistorySnapshot(ctx, s.settingHistoryRepo, s.config, uid, updated, updated.Content, updated.ContentHash, updated.Size, s.clientType, s.clientName, s.clientVer)
+
 			// Log content modify // 记录内容变更日志
 			if s.syncLogService != nil {
 				s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeSetting, domain.SyncLogActionModify, "content,mtime", updated.Path, updated.PathHash, s.clientType, s.clientName, s.clientVer, updated.Size)
@@ -389,6 +402,9 @@ func (s *settingService) ModifyOrCreate(ctx context.Context, uid int64, params *
 		if err != nil {
 			return nil, code.ErrorDBQuery.WithDetails(err.Error())
 		}
+
+		// Record initial setting history snapshot // 记录配置初始历史快照
+		recordSettingHistorySnapshot(ctx, s.settingHistoryRepo, s.config, uid, created, created.Content, created.ContentHash, created.Size, s.clientType, s.clientName, s.clientVer)
 
 		// Log create // 记录新建日志
 		if s.syncLogService != nil {

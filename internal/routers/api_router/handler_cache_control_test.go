@@ -37,7 +37,7 @@ func TestFileHandler_GetContent_CacheControlPrivate(t *testing.T) {
 
 	fixture := writeFileFixture(t)
 	fileSvc.On("GetContentInfo", mock.Anything, int64(1), mock.Anything).
-		Return(fixture, "image/png", int64(1700000000000), "etag", "pic.png", nil)
+		Return(fixture, "image/png", int64(1700000000000), "etag", "pic.png", "rev123", nil, nil)
 
 	testApp := app.NewTestApp(&app.Services{FileService: fileSvc})
 	wss := pkgapp.NewWebsocketServer(pkgapp.WSConfig{}, testApp)

@@ -5,6 +5,7 @@ package mocks
 import (
 	"context"
 	"io"
+	"os"
 
 	"github.com/haierkeys/fast-note-sync-service/internal/dto"
 	"github.com/haierkeys/fast-note-sync-service/internal/service"
@@ -126,9 +127,13 @@ func (m *MockFileService) GetContent(ctx context.Context, uid int64, params *dto
 	return rc, args.String(1), args.Get(2).(int64), args.String(3), args.Error(4)
 }
 
-func (m *MockFileService) GetContentInfo(ctx context.Context, uid int64, params *dto.FileGetRequest) (string, string, int64, string, string, error) {
+func (m *MockFileService) GetContentInfo(ctx context.Context, uid int64, params *dto.FileGetRequest) (string, string, int64, string, string, string, *os.File, error) {
 	args := m.Called(ctx, uid, params)
-	return args.String(0), args.String(1), args.Get(2).(int64), args.String(3), args.String(4), args.Error(5)
+	var f *os.File
+	if v := args.Get(6); v != nil {
+		f = v.(*os.File)
+	}
+	return args.String(0), args.String(1), args.Get(2).(int64), args.String(3), args.String(4), args.String(5), f, args.Error(7)
 }
 
 func (m *MockFileService) Restore(ctx context.Context, uid int64, params *dto.FileRestoreRequest) (*dto.FileDTO, error) {

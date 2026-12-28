@@ -65,6 +65,11 @@ message CheckVersionInfo {
     int32 pipelineWindowUp = 16;   // Negotiated upload pipeline window; 0 = stop-and-wait // 上行流水线窗口协商值；0 = stop-and-wait
     int32 pipelineWindowDown = 17; // Negotiated download pipeline window; 0 = stop-and-wait // 下行流水线窗口协商值；0 = stop-and-wait
     uint32 syncBaselineVersion = 18; // Sync baseline version accepted by this connection; 0 = legacy // 本连接实际接受的同步基线版本；0 = 旧模式
+    // Server accepts the "SyncRoundDone" report action. Clients send it only when true;
+    // older servers omit the field so proto3 decodes it as false.
+    // 服务端接受 "SyncRoundDone" 上报动作。客户端只在该值为 true 时发送；
+    // 旧服务端不带此字段，proto3 解码为 false。
+    bool syncRoundReport = 19;
 }
 
 // ------------------------------------

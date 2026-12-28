@@ -29,14 +29,22 @@ func TestCleanDuplicateFolders(t *testing.T) {
 		wantDeletedIDs []int64          // expected deleted IDs (order-insensitive) / 期望被删除的 ID（顺序无关）
 	}{
 		{
-			// When a path has both delete and create records, the active ones should be deleted.
-			// 当同一路径 既有 delete 也有 create 记录时，应删除 active 记录。
-			name: "mixed deleted and active - delete active",
+			// Latest row by (updated_timestamp, ID) wins regardless of action; older duplicates go.
+			// 按 (updated_timestamp, ID) 最新的一行胜出（与清单/读写一致），旧重复行全部删除。
+			name: "mixed deleted and active - keep latest ID",
 			folders: []*domain.Folder{
 				{ID: 1, Path: "h1", PathHash: "h1", Action: domain.FolderActionDelete},
 				{ID: 2, Path: "h1", PathHash: "h1", Action: domain.FolderActionCreate},
 			},
-			wantDeletedIDs: []int64{2},
+			wantDeletedIDs: []int64{1},
+		},
+		{
+			name: "newer timestamp wins over larger ID",
+			folders: []*domain.Folder{
+				{ID: 8, UpdatedTimestamp: 200, Path: "h5", PathHash: "h5", Action: domain.FolderActionDelete},
+				{ID: 9, UpdatedTimestamp: 100, Path: "h5", PathHash: "h5", Action: domain.FolderActionCreate},
+			},
+			wantDeletedIDs: []int64{9},
 		},
 		{
 			// When all records are active, keep the highest ID and delete the rest.

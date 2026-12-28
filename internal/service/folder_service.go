@@ -12,6 +12,7 @@ import (
 	"github.com/haierkeys/fast-note-sync-service/internal/dto"
 	"github.com/haierkeys/fast-note-sync-service/pkg/app"
 	"github.com/haierkeys/fast-note-sync-service/pkg/code"
+	"github.com/haierkeys/fast-note-sync-service/pkg/keyedmutex"
 	"github.com/haierkeys/fast-note-sync-service/pkg/timex"
 	"github.com/haierkeys/fast-note-sync-service/pkg/util"
 	"github.com/haierkeys/fast-note-sync-service/pkg/workerpool"
@@ -45,7 +46,8 @@ type folderService struct {
 	noteRepo       domain.NoteRepository
 	fileRepo       domain.FileRepository
 	vaultService   VaultService
-	sf             *singleflight.Group // Singleflight group for concurrency control // 用于并发控制的 Singleflight 组
+	sf             *singleflight.Group    // Singleflight group for concurrency control // 用于并发控制的 Singleflight 组
+	kmu            *keyedmutex.KeyedMutex // Serializes baseline folder writes per vault // 按仓库串行化基线目录写入
 	backupService  BackupService
 	gitSyncService GitSyncService
 	onVaultUpdated func(uid, vaultID int64)
@@ -71,7 +73,32 @@ func NewFolderService(folderRepo domain.FolderRepository, noteRepo domain.NoteRe
 		syncLogService: syncLogSvc,
 		pool:           pool,
 		sf:             &singleflight.Group{},
+		kmu:            keyedmutex.New(),
 	}
+}
+
+// folderWriteFallbackKMU keeps tests that build folderService as a struct literal safe.
+var folderWriteFallbackKMU = keyedmutex.New()
+
+func (s *folderService) lockFolderWrite(uid, vaultID int64) func() {
+	kmu := s.kmu
+	if kmu == nil {
+		kmu = folderWriteFallbackKMU
+	}
+	return kmu.Lock(fmt.Sprintf("folder_write_%d_%d", uid, vaultID))
+}
+
+func folderRecordNewer(a, b *domain.Folder) bool {
+	if b == nil {
+		return a != nil
+	}
+	if a == nil {
+		return false
+	}
+	if a.UpdatedTimestamp != b.UpdatedTimestamp {
+		return a.UpdatedTimestamp > b.UpdatedTimestamp
+	}
+	return a.ID > b.ID
 }
 
 func (s *folderService) domainToDTO(f *domain.Folder) *dto.FolderDTO {
@@ -96,6 +123,7 @@ func (s *folderService) domainToDTO(f *domain.Folder) *dto.FolderDTO {
 
 func (s *folderService) WithClient(clientType, clientName, clientVersion string) FolderService {
 	ns := *s
+	ns.kmu = s.kmu
 	ns.clientType = clientType
 	ns.clientName = clientName
 	ns.clientVersion = clientVersion
@@ -149,45 +177,32 @@ func (s *folderService) UpdateOrCreate(ctx context.Context, uid int64, params *d
 		params.PathHash = util.EncodeHash32(params.Path)
 	}
 
-	// 普通同步只确认已存在的目录。显式解决冲突和其他条件写仍须校验版本。
-	// Sync may confirm an existing folder. Resolutions and other conditional writes still check the revision.
+	var f *domain.Folder
 	if params.Baseline != nil {
-		current, getErr := s.folderRepo.GetByPathHashAndPath(ctx, params.PathHash, params.Path, vaultID, uid)
-		switch {
-		case getErr != nil && errors.Is(getErr, gorm.ErrRecordNotFound):
-			if params.Baseline.BaseRevision != "" && !params.Baseline.IsConflictResolved {
-				return nil, baselineConflictFromFolder(dto.BaselineRejectServerMissing, nil)
-			}
-		case getErr != nil:
-			return nil, code.ErrorDBQuery.WithDetails(getErr.Error())
-		case current.Action == domain.FolderActionDelete:
-			if !params.Baseline.IsConflictResolved {
-				return nil, baselineConflictFromFolder(dto.BaselineRejectRemoteDeleted, current)
-			}
-			if params.Baseline.BaseRevision == "" || params.Baseline.BaseRevision != current.Revision {
-				return nil, baselineConflictFromFolder(dto.BaselineRejectRevisionMoved, current)
-			}
-		case params.ConfirmIfActive && !params.Baseline.IsConflictResolved:
+		unlock := s.lockFolderWrite(uid, vaultID)
+		current, unchanged, writeErr := s.updateOrCreateBaseline(ctx, uid, vaultID, params)
+		unlock()
+		if writeErr != nil {
+			return nil, writeErr
+		}
+		if unchanged {
 			res := s.domainToDTO(current)
 			res.Unchanged = true
 			return res, nil
-		default:
-			if params.Baseline.BaseRevision == "" || params.Baseline.BaseRevision != current.Revision {
-				return nil, baselineConflictFromFolder(dto.BaselineRejectRevisionMoved, current)
-			}
 		}
-	}
+		f = current
+	} else {
+		// Unified call to EnsurePathFID
+		// 统一调用 EnsurePathFID
+		fid, err := s.EnsurePathFID(ctx, uid, vaultID, params.Path)
+		if err != nil {
+			return nil, code.ErrorFolderModifyOrCreateFailed.WithDetails(err.Error())
+		}
 
-	// Unified call to EnsurePathFID
-	// 统一调用 EnsurePathFID
-	fid, err := s.EnsurePathFID(ctx, uid, vaultID, params.Path)
-	if err != nil {
-		return nil, code.ErrorFolderModifyOrCreateFailed.WithDetails(err.Error())
-	}
-
-	f, err := s.folderRepo.GetByID(ctx, fid, uid)
-	if err != nil {
-		return nil, code.ErrorDBQuery.WithDetails(err.Error())
+		f, err = s.folderRepo.GetByID(ctx, fid, uid)
+		if err != nil {
+			return nil, code.ErrorDBQuery.WithDetails(err.Error())
+		}
 	}
 
 	if s.backupService != nil {
@@ -202,6 +217,169 @@ func (s *folderService) UpdateOrCreate(ctx context.Context, uid int64, params *d
 	}
 
 	return s.domainToDTO(f), nil
+}
+
+// updateOrCreateBaseline performs a baseline-mode folder create/update under the
+// caller's per-vault lock. Every mutation uses either CreateIfAbsent (missing path)
+// or UpdateIfRevision (tombstone revive, CAS) and ancestors are never revived.
+// updateOrCreateBaseline 在调用方持有的按仓库锁内执行基线模式目录创建/更新：
+// 写入只能走 CreateIfAbsent（路径缺失）或 UpdateIfRevision（墓碑复活，CAS），
+// 且绝不复活已删除祖先。
+func (s *folderService) updateOrCreateBaseline(ctx context.Context, uid, vaultID int64, params *dto.FolderCreateRequest) (*domain.Folder, bool, error) {
+	current, getErr := s.folderRepo.GetByPathHashAndPath(ctx, params.PathHash, params.Path, vaultID, uid)
+	if getErr != nil && !errors.Is(getErr, gorm.ErrRecordNotFound) {
+		return nil, false, code.ErrorDBQuery.WithDetails(getErr.Error())
+	}
+
+	if errors.Is(getErr, gorm.ErrRecordNotFound) {
+		if params.Baseline.BaseRevision != "" && !params.Baseline.IsConflictResolved {
+			return nil, false, baselineConflictFromFolder(dto.BaselineRejectServerMissing, nil)
+		}
+		parentFID, parentLevel, err := s.ensureConditionalAncestors(ctx, uid, vaultID, params.Path)
+		if err != nil {
+			return nil, false, err
+		}
+		now := timex.Now().UnixMilli()
+		candidate := &domain.Folder{
+			VaultID:  vaultID,
+			Action:   domain.FolderActionCreate,
+			Path:     params.Path,
+			PathHash: params.PathHash,
+			Level:    int64(parentLevel + 1),
+			FID:      parentFID,
+			Ctime:    now,
+			Mtime:    now,
+		}
+		created, inserted, err := s.folderRepo.CreateIfAbsent(ctx, candidate, uid)
+		if err != nil {
+			return nil, false, code.ErrorFolderModifyOrCreateFailed.WithDetails(err.Error())
+		}
+		if created == nil {
+			return nil, false, code.ErrorFolderModifyOrCreateFailed.WithDetails("folder create returned nil")
+		}
+		if inserted {
+			return created, false, nil
+		}
+		// Another writer inserted between the read and our conditional create:
+		// evaluate the row that actually exists instead of overwriting it.
+		// 读取与条件创建之间已有其它写入：按实际存在的行重新做条件校验，绝不覆盖。
+		current = created
+	}
+
+	if current.Action == domain.FolderActionDelete {
+		if !params.Baseline.IsConflictResolved {
+			return nil, false, baselineConflictFromFolder(dto.BaselineRejectRemoteDeleted, current)
+		}
+		if params.Baseline.BaseRevision == "" || params.Baseline.BaseRevision != current.Revision {
+			return nil, false, baselineConflictFromFolder(dto.BaselineRejectRevisionMoved, current)
+		}
+		if _, _, err := s.ensureConditionalAncestors(ctx, uid, vaultID, params.Path); err != nil {
+			return nil, false, err
+		}
+		current.Action = domain.FolderActionCreate
+		current.Ctime = timex.Now().UnixMilli()
+		current.Mtime = timex.Now().UnixMilli()
+		ok, err := s.folderRepo.UpdateIfRevision(ctx, current, params.Baseline.BaseRevision, uid)
+		if err != nil {
+			return nil, false, code.ErrorFolderModifyOrCreateFailed.WithDetails(err.Error())
+		}
+		if !ok {
+			latest, _ := s.folderRepo.GetByPathHashAndPath(ctx, params.PathHash, params.Path, vaultID, uid)
+			if latest != nil && latest.Action == domain.FolderActionDelete {
+				return nil, false, baselineConflictFromFolder(dto.BaselineRejectRemoteDeleted, latest)
+			}
+			return nil, false, baselineConflictFromFolder(dto.BaselineRejectRevisionMoved, latest)
+		}
+		return current, false, nil
+	}
+
+	// 普通同步只确认已存在的活跃目录；显式解决冲突和其他条件写仍须校验版本。
+	// Sync may confirm an existing active folder. Resolutions and other conditional writes still check the revision.
+	if params.ConfirmIfActive && !params.Baseline.IsConflictResolved {
+		return current, true, nil
+	}
+	if params.Baseline.BaseRevision == "" || params.Baseline.BaseRevision != current.Revision {
+		return nil, false, baselineConflictFromFolder(dto.BaselineRejectRevisionMoved, current)
+	}
+	if _, _, err := s.ensureConditionalAncestors(ctx, uid, vaultID, params.Path); err != nil {
+		return nil, false, err
+	}
+	return current, false, nil
+}
+
+// ensureConditionalAncestors makes sure every existing ancestor is active and
+// creates only missing ones. Tombstoned ancestors are never revived: a conditional
+// child write under a deleted parent reports remote_deleted conflict.
+// ensureConditionalAncestors 确保所有已存在祖先处于活跃状态且只创建缺失项；绝不复活墓碑祖先，
+// 在已删除父目录下做条件子目录写入会返回 remote_deleted 冲突。
+func (s *folderService) ensureConditionalAncestors(ctx context.Context, uid, vaultID int64, path string) (int64, int, error) {
+	trimmed := strings.Trim(path, "/")
+	if trimmed == "" {
+		return 0, 0, nil
+	}
+	parts := strings.Split(trimmed, "/")
+	parentCount := len(parts) - 1
+	if parentCount <= 0 {
+		return 0, 0, nil
+	}
+
+	type ancestorNode struct {
+		path   string
+		hash   string
+		level  int
+		folder *domain.Folder
+	}
+	nodes := make([]ancestorNode, 0, parentCount)
+	for i := 0; i < parentCount; i++ {
+		p := strings.Join(parts[:i+1], "/")
+		ph := util.EncodeHash32(p)
+		fa, err := s.folderRepo.GetByPathHashAndPath(ctx, ph, p, vaultID, uid)
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				nodes = append(nodes, ancestorNode{path: p, hash: ph, level: i + 1})
+				continue
+			}
+			return 0, 0, code.ErrorDBQuery.WithDetails(err.Error())
+		}
+		if fa.Action == domain.FolderActionDelete {
+			return 0, 0, baselineConflictFromFolder(dto.BaselineRejectRemoteDeleted, fa)
+		}
+		nodes = append(nodes, ancestorNode{path: p, hash: ph, level: i + 1, folder: fa})
+	}
+
+	var fid int64
+	for _, n := range nodes {
+		if n.folder != nil {
+			fid = n.folder.ID
+			continue
+		}
+		now := timex.Now().UnixMilli()
+		candidate := &domain.Folder{
+			VaultID:  vaultID,
+			Action:   domain.FolderActionCreate,
+			Path:     n.path,
+			PathHash: n.hash,
+			Level:    int64(n.level),
+			FID:      fid,
+			Ctime:    now,
+			Mtime:    now,
+		}
+		created, inserted, err := s.folderRepo.CreateIfAbsent(ctx, candidate, uid)
+		if err != nil {
+			return 0, 0, code.ErrorFolderModifyOrCreateFailed.WithDetails(err.Error())
+		}
+		if created == nil {
+			return 0, 0, code.ErrorFolderModifyOrCreateFailed.WithDetails("folder create returned nil")
+		}
+		if !inserted && created.Action == domain.FolderActionDelete {
+			return 0, 0, baselineConflictFromFolder(dto.BaselineRejectRemoteDeleted, created)
+		}
+		if inserted && s.syncLogService != nil {
+			s.syncLogService.Log(uid, vaultID, domain.SyncLogTypeFolder, domain.SyncLogActionCreate, "", created.Path, created.PathHash, s.clientType, s.clientName, s.clientVersion, 0)
+		}
+		fid = created.ID
+	}
+	return fid, parentCount, nil
 }
 
 // GetPathsMetaBatch 按完整路径批量获取目录元数据（含墓碑），供增量同步窗口外的路径补查。
@@ -273,6 +451,10 @@ func (s *folderService) Delete(ctx context.Context, uid int64, params *dto.Folde
 
 	if params.PathHash == "" {
 		params.PathHash = util.EncodeHash32(params.Path)
+	}
+	if params.Baseline != nil {
+		unlock := s.lockFolderWrite(uid, vaultID)
+		defer unlock()
 	}
 
 	f, err := s.folderRepo.GetByPathHashAndPath(ctx, params.PathHash, params.Path, vaultID, uid)
@@ -447,14 +629,25 @@ func (s *folderService) ListByUpdatedTimestamp(ctx context.Context, uid int64, v
 		return nil, code.ErrorFolderListFailed.WithDetails(err.Error())
 	}
 
-	var res []*dto.FolderDTO
-	cache := make(map[string]bool)
+	latest := make(map[string]*domain.Folder, len(folders))
 	for _, f := range folders {
-		if cache[f.Path] {
-			continue
+		if existing, ok := latest[f.Path]; !ok || folderRecordNewer(f, existing) {
+			latest[f.Path] = f
 		}
+	}
+	selected := make([]*domain.Folder, 0, len(latest))
+	for _, f := range latest {
+		selected = append(selected, f)
+	}
+	sort.Slice(selected, func(i, j int) bool {
+		if selected[i].UpdatedTimestamp != selected[j].UpdatedTimestamp {
+			return selected[i].UpdatedTimestamp > selected[j].UpdatedTimestamp
+		}
+		return selected[i].ID > selected[j].ID
+	})
+	res := make([]*dto.FolderDTO, 0, len(selected))
+	for _, f := range selected {
 		res = append(res, s.domainToDTO(f))
-		cache[f.Path] = true
 	}
 
 	return res, nil
@@ -1111,45 +1304,24 @@ func (s *folderService) CleanDuplicateFolders(ctx context.Context, uid int64, va
 			continue
 		}
 
-		// Check if any deleted records exist in this group to resolve issues where deleted folders are recreated by EnsurePathFID
-		// 检查这组重复记录中是否有被标记为删除的（处理已删除但仍被 EnsurePathFID 误创出的情况）
-		var hasDeleted bool
-		for _, f := range list {
-			if f.Action == domain.FolderActionDelete {
-				hasDeleted = true
-				break
+		// 与清单/读写口径一致：保留 (updated_timestamp, ID) 最新的那一行，
+		// 其余重复行全部删除，不再用 ID 或“有墓碑就删活跃行”的旧启发式。
+		// Keep the latest row by (updated_timestamp, ID), matching manifest/read/write
+		// selection, and delete every older duplicate regardless of its action.
+		keep := list[0]
+		for _, f := range list[1:] {
+			if folderRecordNewer(f, keep) {
+				keep = f
 			}
 		}
-
-		if hasDeleted {
-			// If deleted records exist, remove all active records for this path to resolve consistency
-			// 如果存在已删除记录，则删除所有未标记删除的记录（解决已删除但仍被 EnsurePathFID 误创出的活跃记录）
-			for _, f := range list {
-				if f.Action != domain.FolderActionDelete {
-					if s.sf != nil {
-						s.sf.Forget(fmt.Sprintf("ensure_folder_%d_%d_%s", uid, vaultID, path))
-					}
-					_ = s.folderRepo.Delete(ctx, f.ID, uid)
-				}
+		for _, f := range list {
+			if f.ID == keep.ID {
+				continue
 			}
-		} else {
-			// If all records are active, keep the one with the largest ID (assumed to be the latest)
-			// 如果全部都是活跃记录，保留 ID 最大的一条（假设是最后创建的）
-			var maxID int64
-			for _, f := range list {
-				if f.ID > maxID {
-					maxID = f.ID
-				}
+			if s.sf != nil {
+				s.sf.Forget(fmt.Sprintf("ensure_folder_%d_%d_%s", uid, vaultID, path))
 			}
-
-			for _, f := range list {
-				if f.ID != maxID {
-					if s.sf != nil {
-						s.sf.Forget(fmt.Sprintf("ensure_folder_%d_%d_%s", uid, vaultID, path))
-					}
-					_ = s.folderRepo.Delete(ctx, f.ID, uid)
-				}
-			}
+			_ = s.folderRepo.Delete(ctx, f.ID, uid)
 		}
 	}
 

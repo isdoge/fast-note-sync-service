@@ -51,6 +51,8 @@ func AutoMigrate(db *gorm.DB, key string) error {
 		value = NoteTag{}
 	case "Setting":
 		value = Setting{}
+	case "SettingHistory":
+		value = SettingHistory{}
 	case "Storage":
 		value = Storage{}
 	case "SyncLog":

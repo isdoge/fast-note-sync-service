@@ -22,8 +22,8 @@ func (m *MockSyncLogRepository) CreateBatch(ctx context.Context, logs []*domain.
 	return args.Error(0)
 }
 
-func (m *MockSyncLogRepository) List(ctx context.Context, uid int64, logType, action string, page, pageSize int) ([]*domain.SyncLog, int64, error) {
-	args := m.Called(ctx, uid, logType, action, page, pageSize)
+func (m *MockSyncLogRepository) List(ctx context.Context, uid int64, vaultID int64, logType, action, keyword string, page, pageSize int) ([]*domain.SyncLog, int64, error) {
+	args := m.Called(ctx, uid, vaultID, logType, action, keyword, page, pageSize)
 	if args.Get(0) == nil {
 		return nil, 0, args.Error(2)
 	}

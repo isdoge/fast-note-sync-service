@@ -60,6 +60,10 @@ func initWebSocketRoutes(wss *pkgapp.WebsocketServer, appContainer *app.App) {
 	// Attachment chunk upload
 	wss.UseBinary(websocket_router.VaultFileMsgType, fileWSHandler.FileUploadChunkBinary)
 
+	// Connection-level sync round report (no service dependency; see ws_sync_round.go)
+	// 连接级整轮同步上报（不依赖任何 service；见 ws_sync_round.go）
+	wss.Use(websocket_router.ClientReceiveSyncRoundDone, websocket_router.SyncRoundDone)
+
 	// Inject Message Interceptor to handle unauthenticated checks, Vault restrictions, RBAC checks, and error rollbacks
 	// 注入消息拦截器，处理未登录验证、Vault笔记库限制校验、RBAC权限检查以及写失败回滚机制
 	wss.UseInterceptor(websocket_router.NewMessageInterceptor(appContainer))

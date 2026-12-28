@@ -45,7 +45,7 @@
 - **来源**：从上游 v3.6.1 分出，合并了上游当时未处理的 13 个 PR，并修复了一批已知问题。完整清单见[更新日志](/docs/CHANGELOG.zh-CN.md)。
 - **版本号**：自 v3.7.0 起独立递增，不再跟随上游。
 - **发布渠道**：二进制只在本仓库的 [GitHub Releases](https://github.com/isdoge/fast-note-sync-service/releases) 发布，镜像只发布到 `ghcr.io/isdoge/fast-note-sync-service`。程序内的更新检查与下载地址也已指向本仓库。
-- **配套插件**：请搭配同样独立维护的 [isdoge/obsidian-fast-note-sync](https://github.com/isdoge/obsidian-fast-note-sync)（v2.6.10 及以上；旧版插件仍可连接，新功能需要新版插件配合）。部分修复需要服务端和插件都升级才生效。
+- **配套插件**：请搭配同样独立维护的 [isdoge/obsidian-fast-note-sync](https://github.com/isdoge/obsidian-fast-note-sync)（v2.6.10 及以上；v2.7.7 及以上完整支持本版新能力；旧版插件仍可连接）。部分修复需要服务端和插件都升级才生效。
 - **保持不变**：原作者的版权署名与赞助信息、Go module 路径（`github.com/haierkeys/fast-note-sync-service`）；原有的配置文件和数据目录可以直接沿用。
 - **反馈**：问题和需求请提到本仓库的 [Issues](https://github.com/isdoge/fast-note-sync-service/issues)，不要提到上游仓库。
 
@@ -94,6 +94,7 @@
 * **💻 Web 管理面板**：
   * 内置现代化管理界面，轻松创建用户、生成插件配置、管理仓库及笔记内容。
   * 支持 WebGUI OIDC 登录。请参阅 [OIDC 登录运行手册](/docs/runbook/OIDC.zh-CN.md)。
+  * 同步日志支持按关键词和设备名筛选，并新增独立的设备名称列。
   * 过期的登录令牌每天自动清理。
 * **🔄 多端笔记同步**：
   * 支持 **Vault (仓库)** 自动创建。
@@ -103,7 +104,7 @@
   * 完美支持图片等非笔记文件同步。
   * 支持大附件 分片上传下载，分片大小可配置，提升同步效率。
 * **⚙️ 配置同步**：
-  * 支持 `.obsidian` 配置文件的同步。
+  * 支持 `.obsidian` 配置文件的同步，并提供配置历史记录查询与一键回滚。
   * 支持 `PDF` 进度状态同步。
 * **📝 笔记历史**：
   * 可以在 Web 页面，插件端查看每一个笔记的 历史修改版本。
@@ -137,6 +138,12 @@
   * 支持全量/增量 ZIP 定时归档备份。
   * 支持 Vault 资源单向镜像同步至远程存储。
   * 自动清理过期备份，支持自定义保留天数。
+
+* **🛡️ 同步安全校验与运维增强**：
+  * 提供按路径分组的只读镜像校验清单与目录版本条件保护，支持新版插件进行单向镜像、变更预览与局部缓存恢复。
+  * 附件分片下载支持绑定版本校验，文件在中途被修改时拒绝混拼并通知客户端重取（旧客户端不受影响）。
+  * 支持整轮同步完成上报，在线设备接口新增最近活动时间与最近成功同步时间。
+  * 健康检查新增异常关机完整性状态检测与容器资源受限提示；容器启动入口正确转发停止信号以确保安全退出。
 
 * **🗄️ 多数据库支持**：
   * 支持 SQLite、PostgreSQL 与 MySQL / MariaDB（已在 MySQL 8.4、MariaDB 11.4 验证），满足从个人到团队的不同部署需求；使用 PostgreSQL 或 MySQL / MariaDB 存放笔记等用户数据时，需同时显式配置 `user-database.type` 与连接参数（留空默认仍写本地 SQLite 文件；MySQL / MariaDB 账号需具备 `CREATE DATABASE` 权限）。

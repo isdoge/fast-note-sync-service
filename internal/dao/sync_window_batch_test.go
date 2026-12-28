@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/haierkeys/fast-note-sync-service/internal/config"
@@ -31,7 +32,17 @@ func setupSyncWindowBatchEnv(t *testing.T) (*Dao, func()) {
 	require.NoError(t, os.MkdirAll(filepath.Join("storage", "database"), 0755))
 
 	dbPath := filepath.Join("storage", "database", "db.sqlite3")
-	db, err := gorm.Open(sqlite.Open(dbPath), &gorm.Config{})
+	// 与生产 DSN（dao.go userDatabaseSQLite）保持同一组 pragma：并发用例依赖 busy_timeout 让
+	// BEGIN IMMEDIATE 的后到者在入口排队等待；裸路径 DSN 没有等待时间，会立刻 SQLITE_BUSY。
+	// 路径同样先取绝对值再拼 file:///，否则相对路径会被当成 file:// 的主机名。
+	// Mirror the production DSN (dao.go userDatabaseSQLite): concurrency tests rely on
+	// busy_timeout so a later BEGIN IMMEDIATE writer waits at the gate; a bare path has no wait
+	// and fails with SQLITE_BUSY at once. Resolve the path first, as production does, or a
+	// relative path is parsed as the file:// host.
+	absDb, err := filepath.Abs(dbPath)
+	require.NoError(t, err)
+	dsn := "file:///" + strings.TrimPrefix(filepath.ToSlash(absDb), "/") + "?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(10000)"
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
 	require.NoError(t, err)
 
 	dbCfg := &config.DatabaseConfig{

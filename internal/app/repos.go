@@ -11,8 +11,9 @@ type Repositories struct {
 	VaultRepo        domain.VaultRepository
 	UserRepo         domain.UserRepository
 	FileRepo         domain.FileRepository
-	SettingRepo      domain.SettingRepository
-	NoteHistoryRepo  domain.NoteHistoryRepository
+	SettingRepo        domain.SettingRepository
+	SettingHistoryRepo domain.SettingHistoryRepository
+	NoteHistoryRepo    domain.NoteHistoryRepository
 	NoteLinkRepo     domain.NoteLinkRepository
 	NoteTagRepo      domain.NoteTagRepository
 	ShareRepo        domain.UserShareRepository
@@ -35,8 +36,9 @@ func initRepositories(d *dao.Dao) *Repositories {
 		VaultRepo:        dao.NewVaultRepository(d),
 		UserRepo:         dao.NewUserRepository(d),
 		FileRepo:         dao.NewFileRepository(d),
-		SettingRepo:      dao.NewSettingRepository(d),
-		NoteHistoryRepo:  dao.NewNoteHistoryRepository(d),
+		SettingRepo:        dao.NewSettingRepository(d),
+		SettingHistoryRepo: dao.NewSettingHistoryRepository(d),
+		NoteHistoryRepo:    dao.NewNoteHistoryRepository(d),
 		NoteLinkRepo:     dao.NewNoteLinkRepository(d),
 		NoteTagRepo:      dao.NewNoteTagRepository(d),
 		ShareRepo:        dao.NewUserShareRepository(d),

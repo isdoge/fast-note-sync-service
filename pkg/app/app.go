@@ -46,6 +46,11 @@ type CheckVersionInfo struct {
 	// 0 = legacy rules; 1 = baseline rules confirmed by both sides.
 	// SyncBaselineVersion 是本连接接受的同步基线协议版本；0 = 旧规则，1 = 双方已确认基线规则。
 	SyncBaselineVersion uint32 `json:"syncBaselineVersion"`
+	// SyncRoundReport advertises that this server accepts the "SyncRoundDone" report action.
+	// Clients must send it only when this is true; older servers omit the field.
+	// SyncRoundReport 表示本服务端接受 "SyncRoundDone" 上报动作。客户端只在该值为 true 时才发送；
+	// 旧服务端不返回该字段。
+	SyncRoundReport bool `json:"syncRoundReport"`
 }
 
 type SupportRecord struct {

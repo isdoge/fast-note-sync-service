@@ -60,11 +60,14 @@ var vaultOptionalMessageTypes = map[WebSocketReceiveAction]struct{}{
 	// here for completeness so the guard stays explicit if routing changes.
 	// 连接生命周期消息在业务拦截器之前处理；此处显式列出以便路由变化时
 	// 守卫仍然明确。
-	ClientReceiveInfo:    {},
-	ClientReceiveAuth:    {},
-	VaultFileMsgType:     {}, // binary frames: session-bound, vault checked at session creation
-	SettingReceiveCheck:  {}, // per-item check payload is user-level (path only)
-	SettingReceiveRePush: {}, // per-item repush payload is user-level (path only)
+	ClientReceiveInfo: {},
+	ClientReceiveAuth: {},
+	// Connection-level sync report: bound to the authenticated user, carries no vault.
+	// 连接级同步上报：绑定已认证用户，不带 vault。
+	ClientReceiveSyncRoundDone: {},
+	VaultFileMsgType:           {}, // binary frames: session-bound, vault checked at session creation
+	SettingReceiveCheck:        {}, // per-item check payload is user-level (path only)
+	SettingReceiveRePush:       {}, // per-item repush payload is user-level (path only)
 }
 
 // checkVaultAccess 针对活跃 WebSocket 连接校验笔记库访问权限限制。

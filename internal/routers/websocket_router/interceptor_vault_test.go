@@ -105,7 +105,7 @@ func TestVaultOptionalMessageTypesCoverAllReceiveActions(t *testing.T) {
 
 	// action.go 中全部接收动作常量；直接复用常量保证编译期同步。
 	receiveActions := []string{
-		ClientReceiveInfo, ClientReceiveAuth,
+		ClientReceiveInfo, ClientReceiveAuth, ClientReceiveSyncRoundDone,
 		FolderReceiveSync, FolderReceiveModify, FolderReceiveDelete, FolderReceiveRename,
 		NoteReceiveSync, NoteReceiveModify, NoteReceiveDelete, NoteReceiveRename,
 		NoteReceiveCheck, NoteReceiveRePush,

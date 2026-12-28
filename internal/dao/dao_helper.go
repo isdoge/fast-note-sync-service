@@ -54,6 +54,12 @@ func (d *Dao) GetNoteHistoryFolderPath(uid int64, historyID int64) string {
 	return filepath.Join("storage", "vault", fmt.Sprintf("u_%d", uid), "history", fmt.Sprintf("h_%d", historyID))
 }
 
+// GetSettingHistoryFolderPath gets the setting history storage path
+// GetSettingHistoryFolderPath 获取配置历史存储路径
+func (d *Dao) GetSettingHistoryFolderPath(uid int64, historyID int64) string {
+	return filepath.Join("storage", "vault", fmt.Sprintf("u_%d", uid), "setting_history", fmt.Sprintf("sh_%d", historyID))
+}
+
 // saveContentToFile saves content to a file
 // saveContentToFile 保存内容到文件
 func (d *Dao) SaveContentToFile(folderPath string, fileName string, content string) error {
