@@ -1173,7 +1173,10 @@ func (s *noteService) List(ctx context.Context, uid int64, params *dto.NoteListR
 		}
 	}
 
-	notes, err := s.noteRepo.List(ctx, vaultID, pager.Page, pager.PageSize, uid, params.Keyword, params.IsRecycle, params.SearchMode, params.SearchContent, params.SortBy, params.SortOrder, paths)
+	// 列表只返回不含正文的 NoteNoContentDTO，使用元数据查询避免逐条读取 content.txt/snapshot.txt。
+	// The list only returns NoteNoContentDTO without bodies; use the metadata query
+	// to avoid per-note content.txt/snapshot.txt disk reads.
+	notes, err := s.noteRepo.ListMeta(ctx, vaultID, pager.Page, pager.PageSize, uid, params.Keyword, params.IsRecycle, params.SearchMode, params.SearchContent, params.SortBy, params.SortOrder, paths)
 	if err != nil {
 		return nil, 0, code.ErrorDBQuery.WithDetails(err.Error())
 	}
@@ -1390,7 +1393,11 @@ func (s *noteService) purgeExpiredTombstones(ctx context.Context, uid, cutoffTim
 // ListNeedSnapshot retrieves notes that need snapshot
 // ListNeedSnapshot 获取需要快照的笔记
 func (s *noteService) ListNeedSnapshot(ctx context.Context, uid int64) ([]*dto.NoteDTO, error) {
-	list, err := s.noteRepo.ListContentUnchanged(ctx, uid)
+	// 启动续扫只需要笔记元数据；走元数据查询避免逐条读磁盘正文，缺正文的幽灵笔记
+	// 也不会抛错导致整个用户的历史续扫被跳过。
+	// The startup scan only needs metadata; the metadata query avoids per-note disk
+	// reads and keeps a ghost note with a missing content.txt from rejecting the whole user.
+	list, err := s.noteRepo.ListContentUnchangedMeta(ctx, uid)
 	if err != nil {
 		return nil, code.ErrorDBQuery.WithDetails(err.Error())
 	}
@@ -1806,11 +1813,16 @@ func (s *noteService) RecycleClear(ctx context.Context, uid int64, params *dto.N
 		params.PathHash = util.EncodeHash32(params.Path)
 	}
 
-	// Capture items to be deleted for detailed logging
-	// 捕获待删除的项目以便进行详细日志记录
+	// Capture items to be deleted for detailed logging (metadata-only: ghost notes
+	// with missing content.txt must still be clearable and must not trigger disk reads)
+	// 捕获待删除的项目以便进行详细日志记录（仅查元数据：缺正文的幽灵笔记也能清理，且不读磁盘）
 	var notesToDelete []*domain.Note
 	if params.PathHash != "" {
-		note, _ := s.noteRepo.GetByPathHashAndPathIncludeRecycle(ctx, params.PathHash, params.Path, vaultID, uid, true)
+		// 保留原按 path+hash 的精确查询与回收站过滤（delete、rename=0、contentPurged=0），
+		// 避免同哈希碰撞路径时记错或漏记；仅查元数据，缺正文的幽灵笔记也能清理且不读磁盘。
+		// Keep the exact path+hash recycle lookup (delete, rename=0, contentPurged=0) so
+		// colliding hashes log the right row and ghost notes remain clearable without disk reads.
+		note, _ := s.noteRepo.GetMetaByPathHashAndPathIncludeRecycle(ctx, params.PathHash, params.Path, vaultID, uid, true)
 		if note != nil {
 			notesToDelete = append(notesToDelete, note)
 			if params.Path == "" {
@@ -1820,7 +1832,7 @@ func (s *noteService) RecycleClear(ctx context.Context, uid int64, params *dto.N
 	} else {
 		// Clear all: retrieve all notes in recycle bin (using a large page size)
 		// 清理全部：获取回收站中的所有笔记（使用较大的分页限制）
-		notesToDelete, _ = s.noteRepo.List(ctx, vaultID, 1, 10000, uid, "", true, "", false, "", "", nil)
+		notesToDelete, _ = s.noteRepo.ListMeta(ctx, vaultID, 1, 10000, uid, "", true, "", false, "", "", nil)
 	}
 
 	err = s.noteRepo.RecycleClear(ctx, params.Path, params.PathHash, vaultID, uid)

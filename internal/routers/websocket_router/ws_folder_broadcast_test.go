@@ -74,7 +74,7 @@ func TestFolderSyncBaseline_NewFolderBroadcastsModify(t *testing.T) {
 	// 真实写入已由广播覆盖，不应再进分页队列重复下发。
 	end := syncDeleteMessage(t, messages, string(FolderSyncEnd))["data"].(map[string]any)
 	require.Equal(t, float64(0), end["needModifyCount"])
-	if entry, ok := syncDownloadGet(context, "folder"); ok {
+	if entry, ok := syncDownloadGet(1, context, "folder"); ok {
 		require.Empty(t, entry.MessageQueue, "已广播的新建目录不得再进分页队列")
 	}
 	folderSvc.AssertExpectations(t)

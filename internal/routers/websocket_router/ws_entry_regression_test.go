@@ -36,7 +36,7 @@ func TestSyncEntries_NormalizeMilli(t *testing.T) {
 						clientHash = "server"
 					}
 					context := t.Name()
-					t.Cleanup(func() { syncDownloadDelete(context, kind) })
+					t.Cleanup(func() { syncDownloadDelete(1, context, kind) })
 					endAction := NoteSyncEnd
 					switch kind {
 					case "note":
@@ -157,7 +157,7 @@ func TestSyncNewEntries_PathValidationAndTimes(t *testing.T) {
 			a.Config().App.TempPath = t.TempDir()
 			c, messages := newSyncDeletePeer(t, a)
 			ctx := t.Name()
-			t.Cleanup(func() { syncDownloadDelete(ctx, kind) })
+			t.Cleanup(func() { syncDownloadDelete(1, ctx, kind) })
 			endAction := FileSyncEnd
 			switch kind {
 			case "file":
@@ -269,7 +269,7 @@ func TestFileSyncExistingUpload_PathValidation(t *testing.T) {
 			a.Config().App.TempPath = t.TempDir()
 			c, messages := newSyncDeletePeer(t, a)
 			ctx := t.Name()
-			t.Cleanup(func() { syncDownloadDelete(ctx, "file") })
+			t.Cleanup(func() { syncDownloadDelete(1, ctx, "file") })
 			NewFileWSHandler(a).doFileSync(c, &dto.FileSyncRequest{Vault: "v", Context: ctx, Files: []dto.FileSyncCheckRequest{{Path: path, PathHash: "h", ContentHash: "new", Mtime: 1700000000}}})
 			counts := syncDeleteMessage(t, messages, FileSyncEnd)["data"].(map[string]any)
 			session := c.Server.GetSessionByPathHash(c.User.ID, "h")

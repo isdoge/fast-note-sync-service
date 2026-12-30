@@ -45,7 +45,7 @@
 - **来源**：从上游 v3.6.1 分出，合并了上游当时未处理的 13 个 PR，并修复了一批已知问题。完整清单见[更新日志](/docs/CHANGELOG.zh-CN.md)。
 - **版本号**：自 v3.7.0 起独立递增，不再跟随上游。
 - **发布渠道**：二进制只在本仓库的 [GitHub Releases](https://github.com/isdoge/fast-note-sync-service/releases) 发布，镜像只发布到 `ghcr.io/isdoge/fast-note-sync-service`。程序内的更新检查与下载地址也已指向本仓库。
-- **配套插件**：请搭配同样独立维护的 [isdoge/obsidian-fast-note-sync](https://github.com/isdoge/obsidian-fast-note-sync)（v2.6.10 及以上；v2.7.7 及以上完整支持本版新能力；旧版插件仍可连接）。部分修复需要服务端和插件都升级才生效。
+- **配套插件**：请搭配同样独立维护的 [isdoge/obsidian-fast-note-sync](https://github.com/isdoge/obsidian-fast-note-sync)（v2.6.10 及以上；v2.7.8 及以上完整支持本版新能力；旧版插件仍可连接）。部分修复需要服务端和插件都升级才生效。
 - **保持不变**：原作者的版权署名与赞助信息、Go module 路径（`github.com/haierkeys/fast-note-sync-service`）；原有的配置文件和数据目录可以直接沿用。
 - **反馈**：问题和需求请提到本仓库的 [Issues](https://github.com/isdoge/fast-note-sync-service/issues)，不要提到上游仓库。
 
@@ -92,9 +92,9 @@
   * 内置 `native-dir` 子命令，可管理映射与冲突，也可直接按路径读写单篇笔记或上传下载附件（走 HTTP API，不需要开启目录同步或挂载目录）。
   * 提供旧版 `FastNodeSync-CLI` 迁移向导与在线检测，详见 [内置本地目录与 CLI 文档](/docs/native-directory.md)。
 * **💻 Web 管理面板**：
-  * 内置现代化管理界面，轻松创建用户、生成插件配置、管理仓库及笔记内容。
+  * 内置现代化管理界面，轻松创建用户、生成插件配置、管理仓库及笔记内容；笔记库卡片按笔记与附件占比分段展示已用空间（支持 GB/TB 与窄屏自适应排版）。
   * 支持 WebGUI OIDC 登录。请参阅 [OIDC 登录运行手册](/docs/runbook/OIDC.zh-CN.md)。
-  * 同步日志支持按关键词和设备名筛选，并新增独立的设备名称列。
+  * 同步日志支持按关键词和设备名筛选、输入法保护清除与匹配计数；笔记历史弹窗新增独立的「设备名称」列。
   * 过期的登录令牌每天自动清理。
 * **🔄 多端笔记同步**：
   * 支持 **Vault (仓库)** 自动创建。
@@ -144,6 +144,7 @@
   * 附件分片下载支持绑定版本校验，文件在中途被修改时拒绝混拼并通知客户端重取（旧客户端不受影响）。
   * 支持整轮同步完成上报，在线设备接口新增最近活动时间与最近成功同步时间。
   * 健康检查新增异常关机完整性状态检测与容器资源受限提示；容器启动入口正确转发停止信号以确保安全退出。
+  * 支持新版插件显式解决大附件冲突时的版本安全覆盖，完善高并发增量读取与跨 200 条分页 ZIP 备份一致性；新增 `cleanup-legacy-settings` 遗留设置清理命令（支持预览与先备份后删），并让回收站、同步日志与历史版本保留策略独立生效。
 
 * **🗄️ 多数据库支持**：
   * 支持 SQLite、PostgreSQL 与 MySQL / MariaDB（已在 MySQL 8.4、MariaDB 11.4 验证），满足从个人到团队的不同部署需求；使用 PostgreSQL 或 MySQL / MariaDB 存放笔记等用户数据时，需同时显式配置 `user-database.type` 与连接参数（留空默认仍写本地 SQLite 文件；MySQL / MariaDB 账号需具备 `CREATE DATABASE` 权限）。

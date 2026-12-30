@@ -53,6 +53,13 @@ type NoteHistoryRepository interface {
 	// keepVersions: 保留的最近版本数量
 	DeleteOldVersions(ctx context.Context, noteID int64, cutoffTime int64, keepVersions int, uid int64) error
 
+	// DeleteExcessByNoteID 仅保留某笔记最新的 keepVersions 个历史版本，
+	// 批量删除超出版本的记录与物理目录（不加载历史正文）；keepVersions <= 0 表示无限保留。
+	// DeleteExcessByNoteID keeps only the newest keepVersions history records for a note,
+	// batch-deleting the excess rows and their stored folders without loading history
+	// content. keepVersions <= 0 means unlimited retention (no deletion).
+	DeleteExcessByNoteID(ctx context.Context, noteID int64, keepVersions int, uid int64) error
+
 	// Delete 删除指定ID的历史记录
 	Delete(ctx context.Context, id, uid int64) error
 

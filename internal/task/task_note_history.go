@@ -104,18 +104,35 @@ func (t *NoteHistoryTask) handleNoteHistoryWithDelay(msg service.NoteHistoryMsg,
 	// 启动批处理任务 (1-10)秒随机延迟 + (0-5)秒随机延迟
 	totalDelay := randomMs + baseDelay
 
-	// 创建定时器
-	t.timers[key] = time.AfterFunc(totalDelay, func() {
-		t.handleNoteHistoryProcess(msg.NoteID, msg.UID, key)
+	// 调用方已持有 t.mu，curTimer 的赋值与回调中持锁读取因此有先后关系，
+	// 避免定时器立即触发时读取与赋值并发造成的指针数据竞争。
+	t.scheduleTimerLocked(key, msg, totalDelay)
+}
+
+// scheduleTimerLocked 在调用方持有 t.mu 时登记定时器并覆盖同一 key 的旧项。
+// 回调持锁后读取 curTimer 并与当前登记的定时器比较，只有仍是当前定时器时才删除，
+// 避免定时器被重置后迟到的旧回调误删新定时器。
+func (t *NoteHistoryTask) scheduleTimerLocked(key string, msg service.NoteHistoryMsg, delay time.Duration) {
+	var curTimer *time.Timer
+	curTimer = time.AfterFunc(delay, func() {
+		t.mu.Lock()
+		t.removeTimerLocked(key, curTimer)
+		t.mu.Unlock()
+
+		t.handleNoteHistoryProcess(msg.NoteID, msg.UID)
 	})
+	t.timers[key] = curTimer
+}
+
+// removeTimerLocked 在调用方持有 t.mu 时，仅当 key 当前登记的定时器仍是 curTimer 才删除。
+func (t *NoteHistoryTask) removeTimerLocked(key string, curTimer *time.Timer) {
+	if t.timers[key] == curTimer {
+		delete(t.timers, key)
+	}
 }
 
 // handleNoteHistoryProcess 执行实际的历史记录保存逻辑
-func (t *NoteHistoryTask) handleNoteHistoryProcess(noteID, uid int64, key string) {
-
-	t.mu.Lock()
-	delete(t.timers, key)
-	t.mu.Unlock()
+func (t *NoteHistoryTask) handleNoteHistoryProcess(noteID, uid int64) {
 
 	// 检查应用是否正在关闭
 	if t.app.IsShuttingDown() {

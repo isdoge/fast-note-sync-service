@@ -41,13 +41,13 @@ func TestShareService_ListShares_RestrictedVaultsFiltered(t *testing.T) {
 	repo.On("CountByUID", mock.Anything, int64(1)).Return(int64(2), nil)
 	repo.On("ListByUID", mock.Anything, int64(1), "created_at", "desc", 0, 10).Return(shares, nil)
 
-	noteRepo.On("GetByID", mock.Anything, int64(11), int64(1)).Return(&domain.Note{ID: 11, VaultID: 101}, nil)
-	noteRepo.On("GetByID", mock.Anything, int64(22), int64(1)).Return(&domain.Note{ID: 22, VaultID: 202}, nil)
+	noteRepo.On("GetMetaByID", mock.Anything, int64(11), int64(1)).Return(&domain.Note{ID: 11, VaultID: 101}, nil)
+	noteRepo.On("GetMetaByID", mock.Anything, int64(22), int64(1)).Return(&domain.Note{ID: 22, VaultID: 202}, nil)
 	vaultRepo.On("GetByID", mock.Anything, int64(101), int64(1)).Return(&domain.Vault{ID: 101, Name: "A"}, nil)
 	vaultRepo.On("GetByID", mock.Anything, int64(202), int64(1)).Return(&domain.Vault{ID: 202, Name: "B"}, nil)
 
 	// 过滤后只剩 B 库分享，填充标题时批量查询
-	noteRepo.On("ListByIDs", mock.Anything, []int64{22}, int64(1)).Return([]*domain.Note{{ID: 22, VaultID: 202, Path: "b.md"}}, nil)
+	noteRepo.On("ListByIDsMeta", mock.Anything, []int64{22}, int64(1)).Return([]*domain.Note{{ID: 22, VaultID: 202, Path: "b.md"}}, nil)
 
 	items, count, err := svc.ListShares(context.Background(), 1, "created_at", "desc", &pkgapp.Pager{Page: 1, PageSize: 10}, "B")
 
@@ -77,7 +77,7 @@ func TestShareService_ListShares_UnrestrictedUnchanged(t *testing.T) {
 	repo.On("ListByUID", mock.Anything, int64(1), "created_at", "desc", 0, 10).Return(shares, nil)
 
 	// 填充标题时批量查询笔记与 vault 名称（原有逻辑）
-	noteRepo.On("ListByIDs", mock.Anything, []int64{11, 22}, int64(1)).Return([]*domain.Note{
+	noteRepo.On("ListByIDsMeta", mock.Anything, []int64{11, 22}, int64(1)).Return([]*domain.Note{
 		{ID: 11, VaultID: 101, Path: "a.md"},
 		{ID: 22, VaultID: 202, Path: "b.md"},
 	}, nil)
@@ -103,7 +103,7 @@ func TestShareService_GetShareVaultName_Note(t *testing.T) {
 	svc := newShareServiceForTest(repo, noteRepo, fileRepo, vaultRepo)
 
 	repo.On("GetByID", mock.Anything, int64(1), int64(10)).Return(&domain.UserShare{ID: 10, ResType: "note", ResID: 11}, nil)
-	noteRepo.On("GetByID", mock.Anything, int64(11), int64(1)).Return(&domain.Note{ID: 11, VaultID: 101}, nil)
+	noteRepo.On("GetMetaByID", mock.Anything, int64(11), int64(1)).Return(&domain.Note{ID: 11, VaultID: 101}, nil)
 	vaultRepo.On("GetByID", mock.Anything, int64(101), int64(1)).Return(&domain.Vault{ID: 101, Name: "A"}, nil)
 
 	name, err := svc.GetShareVaultName(context.Background(), 1, 10)

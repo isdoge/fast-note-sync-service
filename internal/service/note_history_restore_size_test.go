@@ -24,6 +24,8 @@ func TestNoteHistoryService_RestoreFromHistory_UpdatesSize(t *testing.T) {
 	historyRepo := new(domainmocks.MockNoteHistoryRepository)
 	folderSvc := new(servicemocks.MockFolderService)
 	noteSvc := new(servicemocks.MockNoteService)
+	vaultSvc := new(servicemocks.MockVaultService)
+	vaultSvc.On("MustGetID", mock.Anything, int64(9), "v").Return(int64(3), nil)
 
 	// 当前笔记：Size=100（旧正文长度），恢复后的正文是 5 字节
 	note := &domain.Note{
@@ -33,8 +35,6 @@ func TestNoteHistoryService_RestoreFromHistory_UpdatesSize(t *testing.T) {
 		Version: 2, Size: 100,
 	}
 	// 历史快照：5 字节正文 + 空补丁 → 恢复结果为 "short"（len=5）
-	// （恢复结果为空字符串会被服务端视为恢复失败早退，故用非空正文）
-	// (an empty restored string is treated as a failed restore, so use a non-empty body)
 	history := &domain.NoteHistory{
 		ID: 55, NoteID: 7, VaultID: 3, Content: "short", DiffPatch: "", Version: 1,
 	}
@@ -60,9 +60,9 @@ func TestNoteHistoryService_RestoreFromHistory_UpdatesSize(t *testing.T) {
 	noteSvc.On("UpdateNoteTags", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Maybe()
 
 	keepUnlimited := 0
-	svc := service.NewNoteHistoryService(historyRepo, noteRepo, nil, nil, folderSvc, noteSvc, nil, nil, zap.NewNop(), &service.AppServiceConfig{HistoryKeepVersions: &keepUnlimited})
+	svc := service.NewNoteHistoryService(historyRepo, noteRepo, nil, vaultSvc, folderSvc, noteSvc, nil, nil, zap.NewNop(), &service.AppServiceConfig{HistoryKeepVersions: &keepUnlimited})
 
-	_, err := svc.RestoreFromHistory(context.Background(), 9, 55)
+	_, err := svc.RestoreFromHistory(context.Background(), 9, 55, "v")
 	require.NoError(t, err)
 	require.NotNil(t, updatedNote, "noteRepo.Update 必须被调用")
 	require.Equal(t, int64(len("short")), updatedNote.Size,

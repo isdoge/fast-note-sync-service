@@ -135,6 +135,15 @@ type FileRepository interface {
 	// ListByUpdatedTimestampPage 根据更新时间戳分页获取文件列表
 	ListByUpdatedTimestampPage(ctx context.Context, timestamp, vaultID, uid int64, offset, limit int) ([]*File, error)
 
+	// ListLiveByIDBefore 按主键降序读取存活附件（排除删除/回收站），只返回 id < beforeID 的行
+	// （beforeID <= 0 时从最大 id 开始），最多 limit 条。
+	// 供全量备份等长遍历按主键游标翻页：页间已读行被删除或排序字段变化不会漏读未变资源。
+	ListLiveByIDBefore(ctx context.Context, vaultID, uid, beforeID int64, limit int) ([]*File, error)
+
+	// ListUpdatedByIDBefore 按主键降序读取 updated_timestamp > timestamp 的附件（含删除墓碑），
+	// 只返回 id < beforeID 的行（beforeID <= 0 时从最大 id 开始），最多 limit 条。
+	ListUpdatedByIDBefore(ctx context.Context, timestamp, vaultID, uid, beforeID int64, limit int) ([]*File, error)
+
 	// ListByMtime 根据修改时间戳获取文件列表
 	ListByMtime(ctx context.Context, timestamp, vaultID, uid int64) ([]*File, error)
 

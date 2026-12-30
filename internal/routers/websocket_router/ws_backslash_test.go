@@ -56,7 +56,7 @@ func TestBackslashSyncBothProtocols(t *testing.T) {
 						action = "delete"
 					}
 					ctx := t.Name()
-					t.Cleanup(func() { syncDownloadDelete(ctx, kind) })
+					t.Cleanup(func() { syncDownloadDelete(1, ctx, kind) })
 					listName := kind + "s"
 					if kind == "setting" {
 						listName = "settings"
@@ -148,7 +148,7 @@ func TestBackslashSyncBothProtocols(t *testing.T) {
 					} else if mode == "upload" {
 						d.AssertNumberOfCalls(t, "UpdateOrCreate", 1)
 					}
-					if entry, ok := syncDownloadGet(ctx, kind); ok {
+					if entry, ok := syncDownloadGet(1, ctx, kind); ok {
 						for _, msg := range entry.MessageQueue {
 							data, err := json.Marshal(msg.Data)
 							require.NoError(t, err)

@@ -2,11 +2,13 @@ package websocket_router
 
 import (
 	"github.com/haierkeys/fast-note-sync-service/internal/dto"
+	"github.com/haierkeys/fast-note-sync-service/internal/synccursor"
 	pkgapp "github.com/haierkeys/fast-note-sync-service/pkg/app"
 	"github.com/haierkeys/fast-note-sync-service/pkg/code"
 	"github.com/haierkeys/fast-note-sync-service/pkg/logger"
 	"github.com/haierkeys/fast-note-sync-service/pkg/safego"
 	"github.com/haierkeys/fast-note-sync-service/pkg/timex"
+	"github.com/haierkeys/fast-note-sync-service/pkg/util"
 	"go.uber.org/zap"
 )
 
@@ -16,14 +18,15 @@ import (
 // doFileSyncBaseline 执行附件的基线模式决策引擎。冲突载荷绝不内联附件二进制：
 // 远端版本通过现有下载流程取得，并绑定 serverRevision。
 func (h *FileWSHandler) doFileSyncBaseline(c *pkgapp.WebsocketClient, params *dto.FileSyncRequest) {
-	syncDownloadDropStale(connDone(c), "file", params.Context)
+	syncDownloadDropStale(c.User.UID, connDone(c), "file", params.Context)
 	ctx := c.Context()
 	uid := c.User.UID
 
 	h.App.VaultService.GetOrCreate(ctx, uid, params.Vault)
 	fileService := h.App.GetFileService(c.ClientType(), c.ClientName(), c.ClientVersion())
 
-	syncStartTime := timex.Now().UnixMilli()
+	// 水位压到本进程在途写开始之前，保证已取时间戳但尚未提交的写入下轮能被严格 > 查询读到。
+	syncStartTime := synccursor.BeforeRead(uid)
 	list, err := fileService.ListByLastTime(ctx, uid, params)
 	if err != nil {
 		h.respondError(c, code.ErrorFileListFailed, err, "websocket_router.file.FileSync.ListByLastTime")
@@ -118,6 +121,21 @@ func (h *FileWSHandler) doFileSyncBaseline(c *pkgapp.WebsocketClient, params *dt
 		}
 
 		decision := decideBaseline(cs.state, server)
+		// 断线期间部分采样大文件被另一设备重写：库内哈希与本地相同但字节不同，而客户端
+		// 确认过的版本令牌已过期。此时只回 Mtime 会把本地旧字节标成新版本，必须下发下载。
+		// 在 switch 前改走原有 Download 分支；仍被完整采样的文件与令牌一致时维持原行为。
+		// 通用 decideBaseline 不改。
+		// A partially sampled large file was rewritten by another device while this client
+		// was offline: the stored hash equals the local one but the bytes differ and the
+		// client's confirmed revision is stale. A Mtime-only reply would mark the local
+		// stale bytes as the new version, so redirect to the existing Download branch
+		// instead. Fully sampled files and matching revisions keep the original behaviour;
+		// the shared decideBaseline is left untouched.
+		if decision.Action == baselineActionNone && decision.Confirmed &&
+			server.Found && !server.Deleted && server.Size > util.FileHashSampleCoverage &&
+			cs.state.BaseRevision != "" && server.Revision != "" && cs.state.BaseRevision != server.Revision {
+			decision.Action = baselineActionDownload
+		}
 		switch decision.Action {
 		case baselineActionNone:
 			if decision.Confirmed {
@@ -276,7 +294,7 @@ func (h *FileWSHandler) doFileSyncBaseline(c *pkgapp.WebsocketClient, params *dt
 			Window:       window,
 		}
 		entry.ConnDone = connDone(c)
-		syncDownloadStore(params.Context, "file", entry)
+		syncDownloadStore(uid, params.Context, "file", entry)
 	}
 
 	c.ToResponse(code.Success.WithData(dto.FileSyncEndMessage{
@@ -294,6 +312,14 @@ func (h *FileWSHandler) doFileSyncBaseline(c *pkgapp.WebsocketClient, params *dt
 // handleFileUploadSessionCreateWithBaseline 把上传会话绑定到客户端基线，供最终分片提交时
 // 重新校验服务端版本。
 func (h *FileWSHandler) handleFileUploadSessionCreateWithBaseline(c *pkgapp.WebsocketClient, vault, path, pathHash, contentHash string, size, ctime, mtime int64, context string, state baselineClientState) (*FileUploadBinaryChunkSession, error) {
+	// 显式解决大附件必须用全新会话：同路径上可能已有采样相同、字节不同的普通半包，
+	// 复用会把两种字节混进一个文件，客户端沿用的 checkpoint 也会指向旧会话。
+	// An explicit-resolution large attachment always needs a fresh session: an ordinary
+	// half-written session for the same path may share the sample while carrying other
+	// bytes, and the client checkpoint would still point at that old session.
+	if state.IsConflictResolved && size > util.FileHashSampleCoverage {
+		c.Server.CleanSessionsByPathHash(c.User.ID, pathHash, vault, path)
+	}
 	session, err := h.handleFileUploadSessionCreate(c, vault, path, pathHash, contentHash, size, ctime, mtime, context)
 	if err != nil {
 		return nil, err

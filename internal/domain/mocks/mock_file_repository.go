@@ -143,6 +143,22 @@ func (m *MockFileRepository) ListByUpdatedTimestampPage(ctx context.Context, tim
 	return args.Get(0).([]*domain.File), args.Error(1)
 }
 
+func (m *MockFileRepository) ListLiveByIDBefore(ctx context.Context, vaultID, uid, beforeID int64, limit int) ([]*domain.File, error) {
+	args := m.Called(ctx, vaultID, uid, beforeID, limit)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).([]*domain.File), args.Error(1)
+}
+
+func (m *MockFileRepository) ListUpdatedByIDBefore(ctx context.Context, timestamp, vaultID, uid, beforeID int64, limit int) ([]*domain.File, error) {
+	args := m.Called(ctx, timestamp, vaultID, uid, beforeID, limit)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).([]*domain.File), args.Error(1)
+}
+
 func (m *MockFileRepository) ListByMtime(ctx context.Context, timestamp, vaultID, uid int64) ([]*domain.File, error) {
 	args := m.Called(ctx, timestamp, vaultID, uid)
 	if args.Get(0) == nil {

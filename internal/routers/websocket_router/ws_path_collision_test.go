@@ -32,7 +32,7 @@ func TestSyncPathCollision(t *testing.T) {
 					h := util.EncodeHash32(p)
 					require.Equal(t, h, util.EncodeHash32(q))
 					ctx := t.Name()
-					t.Cleanup(func() { syncDownloadDelete(ctx, kind) })
+					t.Cleanup(func() { syncDownloadDelete(1, ctx, kind) })
 					const mt = int64(1700000000000)
 					end := NoteSyncEnd
 					switch kind {
@@ -154,7 +154,7 @@ func TestSyncOptionalPath(t *testing.T) {
 				a.Config().App.TempPath = t.TempDir()
 				c, messages := newSyncDeletePeer(t, a)
 				ctx := t.Name()
-				t.Cleanup(func() { syncDownloadDelete(ctx, kind) })
+				t.Cleanup(func() { syncDownloadDelete(1, ctx, kind) })
 				const mt = int64(1700000000000)
 				end := NoteSyncEnd
 				switch kind {

@@ -15,6 +15,7 @@ import (
 	"github.com/haierkeys/fast-note-sync-service/internal/config"
 	"github.com/haierkeys/fast-note-sync-service/internal/model"
 	"github.com/haierkeys/fast-note-sync-service/internal/query"
+	"github.com/haierkeys/fast-note-sync-service/internal/synccursor"
 	"github.com/haierkeys/fast-note-sync-service/pkg/fileurl"
 	"github.com/haierkeys/fast-note-sync-service/pkg/util"
 	"github.com/haierkeys/fast-note-sync-service/pkg/writequeue"
@@ -741,6 +742,16 @@ func (d *Dao) WithRetry(fn func() error) error {
 // Return value: Error of the write operation // 返回值: 写操作的错误
 // Note: Write queue manager must be injected via WithWriteQueueManager // 注意: 必须通过 WithWriteQueueManager 注入写队列管理器
 func (d *Dao) ExecuteWrite(ctx context.Context, uid int64, r daoDBCustomKey, fn func(*gorm.DB) error) error {
+	// 登记在途写入，让同步读游标能压到本轮写开始之前；写队列与直接写两条路径都必须经过 run。
+	// 仅在 fn 真正执行时登记，队列满/已关闭/等待中取消等未执行 fn 的分支不会登记。
+	// Track the write so the sync cursor can be pushed before it; both the queue
+	// and the direct path must go through run. Registration happens only when fn
+	// actually runs, so queue-full / closed / cancelled-while-waiting never register.
+	run := func(db *gorm.DB) error {
+		done := synccursor.BeginWrite(uid)
+		defer done()
+		return fn(db.WithContext(ctx))
+	}
 	dbKey := r.GetKey(uid)
 	cfg := d.resolveConfig(dbKey)
 
@@ -757,7 +768,7 @@ func (d *Dao) ExecuteWrite(ctx context.Context, uid int64, r daoDBCustomKey, fn 
 			if db == nil {
 				return fmt.Errorf("database connection is nil (uid=%d, dbKey=%s)", uid, dbKey)
 			}
-			return fn(db.WithContext(ctx))
+			return run(db)
 		})
 	}
 
@@ -788,7 +799,7 @@ func (d *Dao) ExecuteWrite(ctx context.Context, uid int64, r daoDBCustomKey, fn 
 	if db == nil {
 		return fmt.Errorf("database connection is nil (uid=%d)", uid)
 	}
-	return fn(db.WithContext(ctx))
+	return run(db)
 }
 
 // ExecuteRead executes read operation (executed directly, not through write queue)

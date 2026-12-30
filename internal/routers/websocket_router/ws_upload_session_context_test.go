@@ -82,7 +82,7 @@ func TestFileUploadCheck_ReusedSessionClearsRetiredContext(t *testing.T) {
 	c, messages := newSyncDeletePeer(t, a)
 	h := NewFileWSHandler(a)
 	const syncContext = "sync-round"
-	t.Cleanup(func() { syncDownloadDelete(syncContext, "file") })
+	t.Cleanup(func() { syncDownloadDelete(1, syncContext, "file") })
 
 	h.doFileSync(c, &dto.FileSyncRequest{
 		Vault: "v", Context: syncContext,

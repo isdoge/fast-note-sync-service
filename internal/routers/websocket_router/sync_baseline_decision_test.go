@@ -361,9 +361,9 @@ func baselineNoteApp(noteSvc *svcmocks.MockNoteService) *app.App {
 // baselineQueue 取出本轮分页队列并登记清理。
 func baselineQueue(t *testing.T, context, kind string) *syncDownloadEntry {
 	t.Helper()
-	entry, ok := syncDownloadGet(context, kind)
+	entry, ok := syncDownloadGet(1, context, kind)
 	require.True(t, ok, "必须保留分页队列")
-	t.Cleanup(func() { syncDownloadDelete(context, kind) })
+	t.Cleanup(func() { syncDownloadDelete(1, context, kind) })
 	return entry
 }
 
@@ -455,7 +455,7 @@ func TestNoteSyncBaseline_ConditionalDeleteUsesClientBaseline(t *testing.T) {
 
 	syncDeleteMessage(t, messages, string(NoteSyncEnd))
 	noteSvc.AssertExpectations(t)
-	syncDownloadDelete("baseline-delete", "note")
+	syncDownloadDelete(1, "baseline-delete", "note")
 }
 
 // TestNoteSyncBaseline_OutOfWindowPathIsNotAbsent 覆盖 §3.5 的核心约束：不在增量结果里

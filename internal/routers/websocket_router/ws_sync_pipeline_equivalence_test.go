@@ -113,7 +113,8 @@ func simulateDownloadDelivery(t *testing.T, numPages, window int, seed int64) []
 
 	ctx := fmt.Sprintf("ctx-download-%s-w%d-seed%d", t.Name(), window, seed)
 	entry := newTestDownloadEntry(ctx, numPages, window)
-	syncDownloadStore(ctx, "note", entry)
+	syncDownloadStore(1, ctx, "note", entry)
+	defer syncDownloadDelete(1, ctx, "note")
 	log := zap.NewNop()
 
 	handlePageAck(nil, entry, -1, "note", log, "t") // first pull
@@ -122,9 +123,12 @@ func simulateDownloadDelivery(t *testing.T, numPages, window int, seed int64) []
 	rng := rand.New(rand.NewSource(seed))
 
 	for i := 0; i < numPages*4; i++ { // generous iteration cap, real loop converges in <=numPages
-		e, ok := syncDownloadGet(ctx, "note")
+		e, ok := syncDownloadGet(1, ctx, "note")
 		if !ok {
-			return sentLog // isLast delivered, entry destroyed: round finished
+			t.Fatal("条目不应在确认前消失")
+		}
+		if e.isCompleted() {
+			return sentLog
 		}
 
 		e.mu.Lock()
@@ -140,7 +144,7 @@ func simulateDownloadDelivery(t *testing.T, numPages, window int, seed int64) []
 		if len(inFlight) == 0 {
 			// Nothing new to complete yet; pump has already sent everything currently in the
 			// window. Since we always ack immediately after a completion advances the
-			// watermark, this only happens if the round is already done (handled by the !ok
+			// watermark, this only happens if the round is already done (handled by the isCompleted
 			// branch above) — treat as a stall guard.
 			t.Fatalf("simulation stalled: sent=%d acked=%d completed=%d entry still present", sent, acked, len(completed))
 		}

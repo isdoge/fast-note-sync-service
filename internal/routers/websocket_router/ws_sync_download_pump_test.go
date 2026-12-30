@@ -12,14 +12,12 @@ import (
 // records the SentPage of every call instead of writing real frames (this codebase's own
 // convention: existing WebsocketClient tests, e.g. pkg/app/websocket_client_test.go, never
 // exercise the real conn write path either — see the seam's doc comment on sendSyncPageFunc).
-// The fake mirrors the real sendSyncPage's isLast rule: the page at totalPages()-1 is always
-// the last one, regardless of whether the final page is a partial page.
 func withFakeSendSyncPage(t *testing.T, sentLog *[]int) {
 	t.Helper()
 	orig := sendSyncPageFunc
 	sendSyncPageFunc = func(c *pkgapp.WebsocketClient, entry *syncDownloadEntry) bool {
 		*sentLog = append(*sentLog, entry.SentPage)
-		return entry.SentPage == entry.totalPages()-1
+		return true
 	}
 	t.Cleanup(func() { sendSyncPageFunc = orig })
 }
@@ -137,15 +135,13 @@ func TestPump_OutOfOrderAck_AdvancesToHighestWatermark(t *testing.T) {
 	}
 }
 
-// TestPump_IsLast_DeletesEntry_AndStops verifies the isLast page terminates the pump loop and
-// destroys the cache entry (design §4.1/§4.5: "isLast 页发完即删 cache").
-func TestPump_IsLast_DeletesEntry_AndStops(t *testing.T) {
+func TestPump_IsLastRetainedUntilConfirmed(t *testing.T) {
 	var sentLog []int
 	withFakeSendSyncPage(t, &sentLog)
 
 	ctx := "ctx-islast-" + t.Name()
 	entry := newTestDownloadEntry(ctx, 3, 10) // window bigger than totalPages: would try to send all 3 in one go
-	syncDownloadStore(ctx, "note", entry)
+	syncDownloadStore(1, ctx, "note", entry)
 
 	pump(nil, entry)
 
@@ -153,8 +149,15 @@ func TestPump_IsLast_DeletesEntry_AndStops(t *testing.T) {
 	if !intSliceEqual(sentLog, want) {
 		t.Fatalf("sent %v, want %v (pump must stop right after the isLast page)", sentLog, want)
 	}
-	if _, ok := syncDownloadGet(ctx, "note"); ok {
-		t.Fatal("expected entry to be deleted from cache after isLast page was sent")
+	defer syncDownloadDelete(1, ctx, "note")
+	if _, ok := syncDownloadGet(1, ctx, "note"); !ok || entry.isCompleted() {
+		t.Fatal("末页未确认，仍需能重传")
+	}
+	for _, ack := range []int{1, 1, 2} {
+		handlePageAck(nil, entry, ack, "note", zap.NewNop(), "test")
+	}
+	if !intSliceEqual(sentLog, []int{0, 1, 2, 2}) || !entry.isCompleted() || entry.MessageQueue != nil {
+		t.Fatalf("应重发一次末页，全确认后释放队列，实际发送 %v", sentLog)
 	}
 }
 
@@ -174,10 +177,11 @@ func TestHandlePageAck_TableDriven(t *testing.T) {
 		wantSentPage  int
 	}{
 		{
-			// -1 only ever arrives once, right after the entry is freshly constructed
-			// (SentPage==0 from the zero value) — design §4.1's "首拉". pump() only resets
-			// AckedPage on -1, it does NOT reset SentPage, so seeding a nonzero SentPage here
-			// would model a scenario the real protocol never produces.
+			name:     "retry first window after two pages were sent",
+			numPages: 4, window: 2, seedSentPage: 2, pageIndex: -1,
+			wantSent: []int{0, 1}, wantSentPage: 2,
+		},
+		{
 			name:     "first pull (-1) on a fresh entry sends one window's worth",
 			numPages: 10, window: 4,
 			seedAckedPage: 0, seedSentPage: 0,
@@ -260,8 +264,8 @@ func TestHandlePageAck_TableDriven(t *testing.T) {
 			entry := newTestDownloadEntry(ctx, tc.numPages, tc.window)
 			entry.AckedPage = tc.seedAckedPage
 			entry.SentPage = tc.seedSentPage
-			syncDownloadStore(ctx, "note", entry)
-			t.Cleanup(func() { syncDownloadDelete(ctx, "note") })
+			syncDownloadStore(1, ctx, "note", entry)
+			t.Cleanup(func() { syncDownloadDelete(1, ctx, "note") })
 
 			handlePageAck(nil, entry, tc.pageIndex, "note", zap.NewNop(), "test-trace")
 

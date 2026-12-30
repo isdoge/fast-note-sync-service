@@ -45,8 +45,8 @@ func (m *MockNoteHistoryService) List(ctx context.Context, uid int64, params *dt
 	return nil, args.Get(1).(int64), args.Error(2)
 }
 
-func (m *MockNoteHistoryService) RestoreFromHistory(ctx context.Context, uid int64, historyID int64) (*dto.NoteDTO, error) {
-	args := m.Called(ctx, uid, historyID)
+func (m *MockNoteHistoryService) RestoreFromHistory(ctx context.Context, uid int64, historyID int64, vaultName string) (*dto.NoteDTO, error) {
+	args := m.Called(ctx, uid, historyID, vaultName)
 	if v := args.Get(0); v != nil {
 		return v.(*dto.NoteDTO), args.Error(1)
 	}

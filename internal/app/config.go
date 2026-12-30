@@ -72,12 +72,21 @@ func LoadConfig(f string) (*AppConfig, string, error) {
 		return nil, realpath, errors.Wrap(err, "parse config file failed")
 	}
 
+	// 第一次填充已处理缺省值。保留 YAML 明确指定的空保留期和零版本数，避免重启后意外开始清理。
+	softRetention, logRetention := c.App.SoftDeleteRetentionTime, c.App.SyncLogRetentionTime
+	keepUnlimited := c.App.HistoryKeepVersions != nil && *c.App.HistoryKeepVersions == 0
+
 	// Set default values again to fill fields that exist in YAML but have empty values
 	// 再次设置默认值，以填充 YAML 中存在但值为空的字段
 	// defaults.Set filled only when the field is the zero value of the type
 	// defaults.Set 只有在字段为该类型的零值时才会填充
 	if err := defaults.Set(c); err != nil {
 		return nil, realpath, errors.Wrap(err, "re-set default config failed")
+	}
+	c.App.SoftDeleteRetentionTime, c.App.SyncLogRetentionTime = softRetention, logRetention
+	if keepUnlimited {
+		zero := 0
+		c.App.HistoryKeepVersions = &zero
 	}
 	if err := c.App.ValidateWebSocketHeartbeat(); err != nil {
 		return nil, realpath, errors.Wrap(err, "validate websocket heartbeat config failed")

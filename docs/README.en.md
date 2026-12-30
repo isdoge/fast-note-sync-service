@@ -45,7 +45,7 @@ This repository is an independently maintained fork of [haierkeys/fast-note-sync
 - **Origin**: Forked from upstream v3.6.1, it merges the 13 PRs that were pending upstream at the time and fixes a batch of known issues. See the [changelog](CHANGELOG.en.md) for the complete list.
 - **Versioning**: Version numbers increment independently starting from v3.7.0 and no longer follow upstream.
 - **Release channels**: Binaries are published only on this repository's [GitHub Releases](https://github.com/isdoge/fast-note-sync-service/releases), and the container image is published only to `ghcr.io/isdoge/fast-note-sync-service`. The in-app update check and download URLs have also been pointed at this repository.
-- **Companion plugin**: Pair it with the likewise independently maintained [isdoge/obsidian-fast-note-sync](https://github.com/isdoge/obsidian-fast-note-sync) (v2.6.10 or newer; v2.7.7 or newer fully supports the new features in this release; older plugin versions can still connect). Some fixes only take effect when both the server and the plugin are upgraded.
+- **Companion plugin**: Pair it with the likewise independently maintained [isdoge/obsidian-fast-note-sync](https://github.com/isdoge/obsidian-fast-note-sync) (v2.6.10 or newer; v2.7.8 or newer fully supports the new features in this release; older plugin versions can still connect). Some fixes only take effect when both the server and the plugin are upgraded.
 - **Unchanged**: The original author's copyright attribution and sponsorship information, and the Go module path (`github.com/haierkeys/fast-note-sync-service`); existing configuration files and data directories can be used as they are.
 - **Feedback**: Please report issues and feature requests to this repository's [Issues](https://github.com/isdoge/fast-note-sync-service/issues), not to the upstream repository.
 
@@ -92,9 +92,9 @@ The following items have been removed in this independently maintained fork. **I
   * Includes the `native-dir` CLI subcommand to manage mappings and conflicts, or read and write single notes and attachments by path over HTTP (no directory sync or folder mount needed).
   * Includes a migration guide and online client check for moving from the legacy `FastNodeSync-CLI`; see [Native Directory & CLI documentation (Chinese)](/docs/native-directory.md).
 * **💻 Web Admin Panel**:
-  * Built-in modern administration interface to easily create users, generate plugin configurations, and manage vaults and note content.
+  * Built-in modern administration interface to easily create users, generate plugin configurations, and manage vaults and note content; vault cards show segmented note vs. attachment space usage with GB/TB scaling and responsive wrapping.
   * Supports WebGUI OIDC login. See the [OIDC login runbook](runbook/OIDC.en.md).
-  * Sync logs support filtering by keyword and device name, with a dedicated device column.
+  * Sync logs support filtering by keyword and device name, IME-safe search clear, and a match count indicator; the note history modal adds a dedicated device name column.
   * Expired login tokens are cleaned up automatically every day.
 * **🔄 Multi-Device Note Synchronization**:
   * Supports automatic creation of `Vaults`.
@@ -144,6 +144,7 @@ The following items have been removed in this independently maintained fork. **I
   * Chunked attachment downloads can pin a revision so mid-download modifications are rejected and refetched cleanly without splicing different versions together (legacy clients unchanged).
   * Supports whole-round sync completion reports and exposes optional last-active and last-successful-sync timestamps on online devices.
   * Health checks report unclean-shutdown integrity status and lightweight container resource-limit hints; the container entrypoint forwards stop signals properly for clean shutdowns.
+  * Supports safe explicit conflict overrides for large attachments (plugin v2.7.8+), reliable concurrent incremental reads and large-vault ZIP backups, a backup-guarded `cleanup-legacy-settings` CLI command, and independent trash, sync log, and history retention settings.
 
 * **🗄️ Multi-Database Support**:
   * Supports SQLite, PostgreSQL, and MySQL / MariaDB (verified on MySQL 8.4 and MariaDB 11.4), meeting deployment needs from individuals to teams. To store user data such as notes and attachments in PostgreSQL or MySQL / MariaDB, you must also explicitly configure `user-database.type` and connection parameters (when left empty, user data is still written to local SQLite files by default; the MySQL / MariaDB account needs `CREATE DATABASE` privileges).

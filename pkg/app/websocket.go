@@ -1494,6 +1494,12 @@ func (w *WebsocketServer) Authorization(c *WebsocketClient, msg *WebSocketMessag
 		// 基线能力与 pv/pb 独立协商：所有已认证客户端都会收到广告，旧客户端忽略未知 JSON key。
 		// 这里只是能力广告，本身绝不把客户端切到新模式。
 		authData["syncBaselineVersion"] = w.MaxSyncBaselineVersion
+		// Advertise that the server honours an explicit conflict resolution on a
+		// sampled-hash large file (same sample, new bytes are really stored).
+		// Boolean only; old clients ignore the unknown JSON key.
+		// 声明服务端支持“采样哈希大文件在显式冲突解决下真正写入新字节”。仅为布尔值，
+		// 旧客户端忽略未知 JSON key。
+		authData["largeFileConflictUpload"] = true
 
 		protobufAck := c.Protocol == "protobuf" && c.PbEnabled
 

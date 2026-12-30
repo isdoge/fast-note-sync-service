@@ -7,6 +7,7 @@ import (
 
 	"github.com/haierkeys/fast-note-sync-service/internal/app"
 	"github.com/haierkeys/fast-note-sync-service/internal/dto"
+	"github.com/haierkeys/fast-note-sync-service/internal/synccursor"
 	pkgapp "github.com/haierkeys/fast-note-sync-service/pkg/app"
 	"github.com/haierkeys/fast-note-sync-service/pkg/code"
 	"github.com/haierkeys/fast-note-sync-service/pkg/convert"
@@ -929,7 +930,7 @@ func (h *NoteWSHandler) NoteSync(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocke
 // doNoteSync runs the core note differential sync logic (original NoteSync body)
 func (h *NoteWSHandler) doNoteSync(c *pkgapp.WebsocketClient, params *dto.NoteSyncRequest) {
 	// 新一轮同步取代本连接该类型的旧轮：清理旧轮残留的下行分页条目
-	syncDownloadDropStale(connDone(c), "note", params.Context)
+	syncDownloadDropStale(c.User.UID, connDone(c), "note", params.Context)
 	ctx := c.Context()
 
 	noteSvc := h.App.GetNoteService(c.ClientType(), c.ClientName(), c.ClientVersion())
@@ -942,7 +943,8 @@ func (h *NoteWSHandler) doNoteSync(c *pkgapp.WebsocketClient, params *dto.NoteSy
 
 	// Record sync start time before querying to avoid missing writes that occur during query processing.
 	// 查询前记录同步开始时间，防止查询处理期间的写入被遗漏（经典增量同步快照时间戳方案）。
-	syncStartTime := timex.Now().UnixMilli()
+	// 水位压到本进程在途写开始之前，保证已取时间戳但尚未提交的写入下轮能被严格 > 查询读到。
+	syncStartTime := synccursor.BeforeRead(c.User.UID)
 
 	list, err := noteSvc.ListByLastTime(ctx, c.User.UID, params)
 
@@ -1354,16 +1356,12 @@ func (h *NoteWSHandler) doNoteSync(c *pkgapp.WebsocketClient, params *dto.NoteSy
 			MessageQueue: messageQueue,
 			PageSize:     pageSize,
 			Window:       window,
-			FillContent: func(ctx context.Context, noteID int64) (string, error) {
-				n, err := noteSvc.GetByID(ctx, uid, noteID)
-				if err != nil {
-					return "", err
-				}
-				return n.Content, nil
+			FillContent: func(ctx context.Context, noteID int64) (*dto.NoteDTO, error) {
+				return noteSvc.GetByID(ctx, uid, noteID)
 			},
 		}
 		entry.ConnDone = connDone(c)
-		syncDownloadStore(params.Context, "note", entry)
+		syncDownloadStore(uid, params.Context, "note", entry)
 		// 默认不自动发送，等待客户端拉取
 	}
 
@@ -1390,15 +1388,7 @@ func (h *NoteWSHandler) NoteSyncPageAck(c *pkgapp.WebsocketClient, msg *pkgapp.W
 		return
 	}
 
-	entry, ok := syncDownloadGet(params.Context, "note")
-	if !ok {
-		h.App.Logger().Warn("NoteSyncPageAck: sync download entry not found",
-			zap.String(logger.FieldTraceID, c.TraceID),
-			zap.String("context", params.Context))
-		return
-	}
-
-	handlePageAck(c, entry, params.PageIndex, "note", h.App.Logger(), c.TraceID)
+	handleSyncDownloadAck(c, params, "note", h.App.Logger())
 }
 
 // UserInfo verifies and retrieves user info

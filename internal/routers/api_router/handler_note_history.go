@@ -201,8 +201,9 @@ func (h *NoteHistoryHandler) Restore(c *gin.Context) {
 	}
 
 	// Execute restore
-	// 执行恢复
-	note, err := h.App.NoteHistoryService.RestoreFromHistory(ctx, uid, params.HistoryID)
+	// 执行恢复：服务层无论令牌是否受限都校验历史、目标笔记与 params.Vault 一致。
+	// Execute restore: the service validates history, target note and params.Vault for every token.
+	note, err := h.App.NoteHistoryService.RestoreFromHistory(ctx, uid, params.HistoryID, params.Vault)
 	if err != nil {
 		h.logError(ctx, "NoteHistoryHandler.Restore", err)
 		apperrors.ErrorResponse(c, err)

@@ -22,11 +22,11 @@ func TestBackupService_ExportArchivePreservesMtime(t *testing.T) {
 	attachment := filepath.Join(t.TempDir(), "source.txt")
 	require.NoError(t, os.WriteFile(attachment, []byte("attachment"), 0600))
 	vaultRepo.On("GetByID", mock.Anything, int64(2), int64(1)).Return(&domain.Vault{ID: 2}, nil)
-	svc.noteRepo.(*domainmocks.MockNoteRepository).On("List", mock.Anything, int64(2), 1, 1000000, int64(1), "", false, "", false, "", "", []string(nil)).Return([]*domain.Note{
-		{Path: "note.md", Content: "note", Mtime: mtime.UnixMilli()},
+	svc.noteRepo.(*domainmocks.MockNoteRepository).On("ListLiveByIDBefore", mock.Anything, int64(2), int64(1), int64(0), backupResourcePageSize).Return([]*domain.Note{
+		{ID: 1, Path: "note.md", Content: "note", Mtime: mtime.UnixMilli()},
 	}, nil)
-	svc.fileRepo.(*domainmocks.MockFileRepository).On("List", mock.Anything, int64(2), 1, 1000000, int64(1), "", false, "", "").Return([]*domain.File{
-		{Path: "assets/file.txt", SavePath: attachment, Mtime: mtime.UnixMilli()},
+	svc.fileRepo.(*domainmocks.MockFileRepository).On("ListLiveByIDBefore", mock.Anything, int64(2), int64(1), int64(0), backupResourcePageSize).Return([]*domain.File{
+		{ID: 1, Path: "assets/file.txt", SavePath: attachment, Mtime: mtime.UnixMilli()},
 	}, nil)
 	dest := t.TempDir()
 	count, _, err := svc.exportArchiveFiles(context.Background(), 1, 2, dest, false, time.Time{})

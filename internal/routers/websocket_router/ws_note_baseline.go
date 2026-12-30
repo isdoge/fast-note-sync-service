@@ -4,11 +4,11 @@ import (
 	"context"
 
 	"github.com/haierkeys/fast-note-sync-service/internal/dto"
+	"github.com/haierkeys/fast-note-sync-service/internal/synccursor"
 	pkgapp "github.com/haierkeys/fast-note-sync-service/pkg/app"
 	"github.com/haierkeys/fast-note-sync-service/pkg/code"
 	"github.com/haierkeys/fast-note-sync-service/pkg/logger"
 	"github.com/haierkeys/fast-note-sync-service/pkg/safego"
-	"github.com/haierkeys/fast-note-sync-service/pkg/timex"
 	"go.uber.org/zap"
 )
 
@@ -18,7 +18,7 @@ import (
 // doNoteSyncBaseline 执行笔记的基线模式决策引擎。它绝不改动旧路径：只有协商到
 // syncBaselineVersion >= 1 的连接才会走到这里，每个决策遵循设计 §3.2/§3.3/§3.4。
 func (h *NoteWSHandler) doNoteSyncBaseline(c *pkgapp.WebsocketClient, params *dto.NoteSyncRequest) {
-	syncDownloadDropStale(connDone(c), "note", params.Context)
+	syncDownloadDropStale(c.User.UID, connDone(c), "note", params.Context)
 	ctx := c.Context()
 	uid := c.User.UID
 
@@ -29,7 +29,8 @@ func (h *NoteWSHandler) doNoteSyncBaseline(c *pkgapp.WebsocketClient, params *dt
 
 	// Record the cursor before querying so writes during this round are not lost.
 	// 查询前记录游标，避免本轮处理期间的写入在下次增量时被永久遗漏。
-	syncStartTime := timex.Now().UnixMilli()
+	// 水位压到本进程在途写开始之前，保证已取时间戳但尚未提交的写入下轮能被严格 > 查询读到。
+	syncStartTime := synccursor.BeforeRead(uid)
 
 	list, err := noteSvc.ListByLastTime(ctx, uid, params)
 	if err != nil {
@@ -283,16 +284,12 @@ func (h *NoteWSHandler) doNoteSyncBaseline(c *pkgapp.WebsocketClient, params *dt
 			MessageQueue: messageQueue,
 			PageSize:     pageSize,
 			Window:       window,
-			FillContent: func(ctx context.Context, noteID int64) (string, error) {
-				n, err := noteSvc.GetByID(ctx, uid, noteID)
-				if err != nil {
-					return "", err
-				}
-				return n.Content, nil
+			FillContent: func(ctx context.Context, noteID int64) (*dto.NoteDTO, error) {
+				return noteSvc.GetByID(ctx, uid, noteID)
 			},
 		}
 		entry.ConnDone = connDone(c)
-		syncDownloadStore(params.Context, "note", entry)
+		syncDownloadStore(uid, params.Context, "note", entry)
 	}
 
 	c.ToResponse(code.Success.WithData(dto.NoteSyncEndMessage{

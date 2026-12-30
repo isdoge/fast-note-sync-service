@@ -361,6 +361,73 @@ func (r *noteHistoryRepository) DeleteOldVersions(ctx context.Context, noteID in
 	})
 }
 
+// DeleteExcessByNoteID keeps only the newest keepVersions history records for a note
+// and batch-deletes the excess rows and their stored folders. Only row IDs are read,
+// so missing or unreadable history files never block cleanup. keepVersions <= 0 means
+// unlimited retention and performs no deletion.
+// DeleteExcessByNoteID 仅保留某笔记最新的 keepVersions 个历史版本，分批删除超出版本的
+// 记录与物理目录。查询只读取行 ID，不加载历史正文，因此历史文件缺失或不可读不会阻断清理；
+// keepVersions <= 0 表示无限保留，不做删除。
+func (r *noteHistoryRepository) DeleteExcessByNoteID(ctx context.Context, noteID int64, keepVersions int, uid int64) error {
+	if keepVersions <= 0 {
+		return nil
+	}
+	return r.dao.ExecuteWrite(ctx, uid, r, func(db *gorm.DB) error {
+		// The transaction builds its own query object via query.Use(tx), bypassing
+		// QueryWithOnceInit; trigger the schema init explicitly first so a brand-new
+		// user database has the table.
+		// 事务内用 query.Use(tx) 构造查询对象，不会走 QueryWithOnceInit；先显式触发一次
+		// 建表初始化，避免首次使用时表不存在。
+		_ = r.noteHistory(uid)
+
+		var toDeleteIDs []int64
+		err := db.Transaction(func(tx *gorm.DB) error {
+			u := query.Use(tx).NoteHistory
+			rows, err := u.WithContext(ctx).
+				Select(u.ID).
+				Where(u.NoteID.Eq(noteID)).
+				Order(u.Version.Desc(), u.ID.Desc()).
+				Find()
+			if err != nil {
+				return err
+			}
+			if len(rows) <= keepVersions {
+				return nil
+			}
+
+			excess := rows[keepVersions:]
+			toDeleteIDs = make([]int64, 0, len(excess))
+			for _, h := range excess {
+				toDeleteIDs = append(toDeleteIDs, h.ID)
+			}
+
+			return forEachIDChunk(toDeleteIDs, func(chunk []int64) error {
+				_, err := u.WithContext(ctx).Where(u.ID.In(chunk...)).Delete()
+				return err
+			})
+		})
+		if err != nil {
+			return err
+		}
+
+		// Remove folders only after the database deletion committed; a failed delete
+		// must not leave rows without their history files.
+		// 仅在数据库删除提交成功后才清理目录；删除失败时不能先删掉历史文件。
+		for _, id := range toDeleteIDs {
+			folder := r.dao.GetNoteHistoryFolderPath(uid, id)
+			if err := r.dao.RemoveContentFolder(folder); err != nil {
+				r.dao.Logger().Warn("failed to delete excess history folder",
+					zap.Int64(logger.FieldUID, uid),
+					zap.Int64("historyId", id),
+					zap.String("folder", folder),
+					zap.Error(err),
+				)
+			}
+		}
+		return nil
+	})
+}
+
 // Delete deletes the history record with the specified ID
 // Delete 删除指定ID的历史记录
 func (r *noteHistoryRepository) Delete(ctx context.Context, id, uid int64) error {

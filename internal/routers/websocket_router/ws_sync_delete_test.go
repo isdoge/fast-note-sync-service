@@ -210,15 +210,15 @@ func TestSyncDelete_IdempotentDoesNotBroadcast(t *testing.T) {
 					require.Equal(t, float64(0), counts[name], name)
 				}
 				syncContext := "delete-" + kind + "-" + state
-				entry, ok := syncDownloadGet(syncContext, kind)
+				entry, ok := syncDownloadGet(1, syncContext, kind)
 				require.True(t, ok, "必须保留分页队列")
-				t.Cleanup(func() { syncDownloadDelete(syncContext, kind) })
+				t.Cleanup(func() { syncDownloadDelete(1, syncContext, kind) })
 				require.Len(t, entry.MessageQueue, 2)
 				require.Equal(t, deleteAction, entry.MessageQueue[0].Action)
 				require.Zero(t, entry.SentPage, "等待 SyncPageAck 后才发送")
 				require.Zero(t, entry.AckedPage)
 
-				// 首拉 -1 下发第一页，Ack 0 后才下发第二页并清除缓存。
+				// 首拉 -1 下发第一页，Ack 0 后才下发第二页，未确认时仍可重发。
 				pageAction := NoteSyncPage
 				ack := NewNoteWSHandler(testApp).NoteSyncPageAck
 				if kind == "file" {
@@ -237,8 +237,8 @@ func TestSyncDelete_IdempotentDoesNotBroadcast(t *testing.T) {
 					deletion := syncDeleteMessage(t, originMessages, deleteAction)
 					require.Equal(t, hash, deletion["data"].(map[string]any)["pathHash"])
 				}
-				_, ok = syncDownloadGet(syncContext, kind)
-				require.False(t, ok, "末页发送后应清除分页缓存")
+				_, ok = syncDownloadGet(1, syncContext, kind)
+				require.True(t, ok, "未确认末页应保留分页缓存")
 
 				if state == "live" {
 					deletion := syncDeleteMessage(t, otherMessages, deleteAction)
@@ -277,11 +277,11 @@ func TestSyncEnd_PagedQueueRegisteredBeforeEnd(t *testing.T) {
 			c, messages := newSyncDeletePeerWithHook(t, testApp, func(b []byte) {
 				if bytes.Contains(b, []byte(endAction+"|")) {
 					sawEnd.Store(true)
-					_, ok := syncDownloadGet(syncContext, kind)
+					_, ok := syncDownloadGet(1, syncContext, kind)
 					registeredAtEnd.Store(ok)
 				}
 			})
-			t.Cleanup(func() { syncDownloadDelete(syncContext, kind) })
+			t.Cleanup(func() { syncDownloadDelete(1, syncContext, kind) })
 			if kind == "note" {
 				noteSvc.On("ListByLastTime", mock.Anything, int64(1), mock.Anything).
 					Return([]*dto.NoteDTO{{Path: "pending", PathHash: "pending-hash", Action: "delete"}}, nil)

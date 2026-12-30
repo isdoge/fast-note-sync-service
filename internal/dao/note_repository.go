@@ -84,6 +84,24 @@ func (r *noteRepository) ListByIDs(ctx context.Context, ids []int64, uid int64) 
 	return res, nil
 }
 
+// ListByIDsMeta retrieves note metadata list by ID list without reading disk content files.
+// ListByIDsMeta 根据ID列表获取笔记元数据列表（不读取磁盘正文/快照文件）。
+func (r *noteRepository) ListByIDsMeta(ctx context.Context, ids []int64, uid int64) ([]*domain.Note, error) {
+	if len(ids) == 0 {
+		return []*domain.Note{}, nil
+	}
+	u := r.note(uid).Note
+	ms, err := u.WithContext(ctx).Where(u.ID.In(ids...)).Find()
+	if err != nil {
+		return nil, err
+	}
+	res := make([]*domain.Note, 0, len(ms))
+	for _, m := range ms {
+		res = append(res, r.toDomainMeta(m))
+	}
+	return res, nil
+}
+
 // EnsureFTSIndex ensures FTS index exists (public method, can be called manually)
 // EnsureFTSIndex 确保 FTS 索引存在（公开方法，可手动调用）
 func (r *noteRepository) EnsureFTSIndex(ctx context.Context, uid int64) error {
@@ -283,6 +301,17 @@ func (r *noteRepository) GetByID(ctx context.Context, id, uid int64) (*domain.No
 	return r.toDomain(m, uid)
 }
 
+// GetMetaByID retrieves note metadata by ID without loading content from disk.
+// GetMetaByID 根据ID获取笔记元数据（不读取磁盘正文/快照文件）。
+func (r *noteRepository) GetMetaByID(ctx context.Context, id, uid int64) (*domain.Note, error) {
+	u := r.note(uid).Note
+	m, err := u.WithContext(ctx).Where(u.ID.Eq(id)).First()
+	if err != nil {
+		return nil, err
+	}
+	return r.toDomainMeta(m), nil
+}
+
 // GetByPathHash retrieves note by path hash (excluding deleted)
 // GetByPathHash 根据路径哈希获取笔记（排除已删除）
 func (r *noteRepository) GetByPathHash(ctx context.Context, pathHash string, vaultID, uid int64) (*domain.Note, error) {
@@ -302,6 +331,26 @@ func (r *noteRepository) GetByPathHash(ctx context.Context, pathHash string, vau
 		return nil, err
 	}
 	return r.toDomain(m, uid)
+}
+
+// GetMetaByPathHash retrieves note metadata by path hash without loading content from disk.
+// GetMetaByPathHash 根据路径哈希获取笔记元数据（不读取磁盘正文/快照文件；includeDeleted 为 true 时包含已删除）。
+func (r *noteRepository) GetMetaByPathHash(ctx context.Context, pathHash string, vaultID, uid int64, includeDeleted bool) (*domain.Note, error) {
+	u := r.note(uid).Note
+	guard := u.WithContext(ctx).Where(u.VaultID.Eq(vaultID), u.PathHash.Eq(pathHash))
+	q := u.WithContext(ctx).Where(u.VaultID.Eq(vaultID), u.PathHash.Eq(pathHash))
+	if !includeDeleted {
+		guard = guard.Where(u.Action.Neq("delete"))
+		q = q.Where(u.Action.Neq("delete"))
+	}
+	if err := requireUnambiguousPath(guard.UnderlyingDB()); err != nil {
+		return nil, err
+	}
+	m, err := q.First()
+	if err != nil {
+		return nil, err
+	}
+	return r.toDomainMeta(m), nil
 }
 
 // GetByPathHashIncludeRecycle retrieves note by path hash (optionally including recycle bin)
@@ -744,9 +793,9 @@ func (r *noteRepository) PurgeContentByTime(ctx context.Context, timestamp, uid 
 	return purged, err
 }
 
-// List retrieves note list by page
-// List 分页获取笔记列表
-func (r *noteRepository) List(ctx context.Context, vaultID int64, page, pageSize int, uid int64, keyword string, isRecycle bool, searchMode string, searchContent bool, sortBy string, sortOrder string, paths []string) ([]*domain.Note, error) {
+// listModels runs the shared List/ListMeta database/FTS query and returns raw *model.Note records.
+// listModels 执行 List/ListMeta 共享的数据库/FTS 查询，返回原始 *model.Note 列表。
+func (r *noteRepository) listModels(ctx context.Context, vaultID int64, page, pageSize int, uid int64, keyword string, isRecycle bool, searchMode string, searchContent bool, sortBy string, sortOrder string, paths []string) ([]*model.Note, error) {
 	u := r.note(uid).Note
 	q := u.WithContext(ctx).Where(
 		u.VaultID.Eq(vaultID),
@@ -783,7 +832,7 @@ func (r *noteRepository) List(ctx context.Context, vaultID int64, page, pageSize
 			}
 
 			if len(noteIDs) == 0 {
-				return []*domain.Note{}, nil
+				return []*model.Note{}, nil
 			}
 
 			// 根据 FTS 返回的 ID 查询完整笔记，保持 FTS 返回的顺序
@@ -808,6 +857,19 @@ func (r *noteRepository) List(ctx context.Context, vaultID int64, page, pageSize
 	if err != nil {
 		return nil, err
 	}
+	return modelList, nil
+}
+
+// List retrieves note list by page
+// List 分页获取笔记列表
+func (r *noteRepository) List(ctx context.Context, vaultID int64, page, pageSize int, uid int64, keyword string, isRecycle bool, searchMode string, searchContent bool, sortBy string, sortOrder string, paths []string) ([]*domain.Note, error) {
+	modelList, err := r.listModels(ctx, vaultID, page, pageSize, uid, keyword, isRecycle, searchMode, searchContent, sortBy, sortOrder, paths)
+	if err != nil {
+		return nil, err
+	}
+	if len(modelList) == 0 {
+		return []*domain.Note{}, nil
+	}
 
 	var list []*domain.Note
 	for _, m := range modelList {
@@ -816,7 +878,20 @@ func (r *noteRepository) List(ctx context.Context, vaultID int64, page, pageSize
 			return nil, err
 		}
 		list = append(list, note)
+	}
+	return list, nil
+}
 
+// ListMeta retrieves note metadata list by page without reading disk content files.
+// ListMeta 分页获取笔记元数据列表（不读取磁盘正文/快照文件），过滤、排序、分页与 paths 筛选语义同 List。
+func (r *noteRepository) ListMeta(ctx context.Context, vaultID int64, page, pageSize int, uid int64, keyword string, isRecycle bool, searchMode string, searchContent bool, sortBy string, sortOrder string, paths []string) ([]*domain.Note, error) {
+	modelList, err := r.listModels(ctx, vaultID, page, pageSize, uid, keyword, isRecycle, searchMode, searchContent, sortBy, sortOrder, paths)
+	if err != nil {
+		return nil, err
+	}
+	list := make([]*domain.Note, 0, len(modelList))
+	for _, m := range modelList {
+		list = append(list, r.toDomainMeta(m))
 	}
 	return list, nil
 }
@@ -894,7 +969,10 @@ func buildOrderClause(sortBy, sortOrder string) string {
 		sortOrder = "desc"
 	}
 
-	return getSortField(sortBy) + " " + sortOrder
+	// 追加主键作为次序键，保证同值行在分页时顺序稳定、不重复不遗漏。
+	// Append the primary key as a tie-breaker so rows with equal sort keys have a
+	// stable order across pages (no duplicates or gaps).
+	return getSortField(sortBy) + " " + sortOrder + ", id " + sortOrder
 }
 
 // ListCount retrieves note count
@@ -947,10 +1025,12 @@ func (r *noteRepository) ListByUpdatedTimestamp(ctx context.Context, timestamp, 
 // ListByUpdatedTimestampPage 根据更新时间戳分页获取笔记列表
 func (r *noteRepository) ListByUpdatedTimestampPage(ctx context.Context, timestamp, vaultID, uid int64, offset, limit int) ([]*domain.Note, error) {
 	u := r.note(uid).Note
+	// 追加主键次序键，同一 updated_timestamp 的多行在分页时保持稳定顺序。
+	// Add id as tie-breaker so rows sharing updated_timestamp keep a stable order across pages.
 	query := u.WithContext(ctx).Where(
 		u.VaultID.Eq(vaultID),
 		u.UpdatedTimestamp.Gt(timestamp),
-	).Order(u.UpdatedTimestamp.Desc())
+	).Order(u.UpdatedTimestamp.Desc(), u.ID.Desc())
 
 	var mList []*model.Note
 	var err error
@@ -972,6 +1052,74 @@ func (r *noteRepository) ListByUpdatedTimestampPage(ctx context.Context, timesta
 		}
 		list = append(list, note)
 
+	}
+	return list, nil
+}
+
+// ListLiveByIDBefore retrieves live notes (excluding deleted) ordered by id desc using
+// a keyset cursor: only rows with id < beforeID are returned (beforeID <= 0 starts from
+// the largest id). This keeps long backup walks from skipping unmodified resources when
+// rows already read are removed or sort fields change between pages.
+// ListLiveByIDBefore 按主键降序读取存活笔记（排除删除），只返回 id < beforeID 的行
+// （beforeID <= 0 时从最大 id 开始）。用于备份长遍历，页间已读行被移除或排序字段变化
+// 都不会漏读未变资源。
+func (r *noteRepository) ListLiveByIDBefore(ctx context.Context, vaultID, uid, beforeID int64, limit int) ([]*domain.Note, error) {
+	u := r.note(uid).Note
+	q := u.WithContext(ctx).Where(
+		u.VaultID.Eq(vaultID),
+		u.Action.Neq("delete"),
+	)
+	if beforeID > 0 {
+		q = q.Where(u.ID.Lt(beforeID))
+	}
+	if limit > 0 {
+		q = q.Limit(limit)
+	}
+	mList, err := q.Order(u.ID.Desc()).Find()
+	if err != nil {
+		return nil, err
+	}
+
+	var list []*domain.Note
+	for _, m := range mList {
+		note, err := r.toDomain(m, uid)
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, note)
+	}
+	return list, nil
+}
+
+// ListUpdatedByIDBefore retrieves notes updated after timestamp (including delete
+// tombstones) ordered by id desc using a keyset cursor: only rows with id < beforeID are
+// returned (beforeID <= 0 starts from the largest id).
+// ListUpdatedByIDBefore 按主键降序读取 updated_timestamp > timestamp 的笔记（含删除墓碑），
+// 只返回 id < beforeID 的行（beforeID <= 0 时从最大 id 开始）。
+func (r *noteRepository) ListUpdatedByIDBefore(ctx context.Context, timestamp, vaultID, uid, beforeID int64, limit int) ([]*domain.Note, error) {
+	u := r.note(uid).Note
+	q := u.WithContext(ctx).Where(
+		u.VaultID.Eq(vaultID),
+		u.UpdatedTimestamp.Gt(timestamp),
+	)
+	if beforeID > 0 {
+		q = q.Where(u.ID.Lt(beforeID))
+	}
+	if limit > 0 {
+		q = q.Limit(limit)
+	}
+	mList, err := q.Order(u.ID.Desc()).Find()
+	if err != nil {
+		return nil, err
+	}
+
+	var list []*domain.Note
+	for _, m := range mList {
+		note, err := r.toDomain(m, uid)
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, note)
 	}
 	return list, nil
 }
@@ -1026,10 +1174,12 @@ func (r *noteRepository) ListByUpdatedTimestampMeta(ctx context.Context, timesta
 // ListByUpdatedTimestampPageMeta 是 ListByUpdatedTimestampMeta 的分页变体。
 func (r *noteRepository) ListByUpdatedTimestampPageMeta(ctx context.Context, timestamp, vaultID, uid int64, offset, limit int) ([]*domain.Note, error) {
 	u := r.note(uid).Note
+	// 与 ListByUpdatedTimestampPage 一致，追加主键次序键保证同时间行分页稳定。
+	// Match ListByUpdatedTimestampPage: tie-break by id so equal timestamps paginate stably.
 	query := u.WithContext(ctx).Where(
 		u.VaultID.Eq(vaultID),
 		u.UpdatedTimestamp.Gt(timestamp),
-	).Order(u.UpdatedTimestamp.Desc())
+	).Order(u.UpdatedTimestamp.Desc(), u.ID.Desc())
 
 	var mList []*model.Note
 	var err error
@@ -1073,6 +1223,34 @@ func (r *noteRepository) ListContentUnchanged(ctx context.Context, uid int64) ([
 		}
 		list = append(list, note)
 
+	}
+	return list, nil
+}
+
+// ListContentUnchangedMeta retrieves notes that need a snapshot as metadata only,
+// without reading content.txt/snapshot.txt from disk. A ghost note whose body file
+// is missing no longer raises an error that blocks the whole user's startup scan.
+// ListContentUnchangedMeta 仅读取需要快照的笔记元数据（不读磁盘正文/快照文件）；
+// 缺正文的幽灵笔记不再抛错阻断整个用户的历史续扫。筛选条件与 ListContentUnchanged 一致。
+func (r *noteRepository) ListContentUnchangedMeta(ctx context.Context, uid int64) ([]*domain.Note, error) {
+	u := r.note(uid).Note
+	var mList []*model.Note
+
+	// 跳过正文/快照列，避免把可能残留的旧行内内容读入内存；哈希等元数据列保留。
+	// Skip the legacy body/snapshot columns so any stale inline content is never loaded;
+	// hash and other metadata columns are kept for filtering and scheduling.
+	err := u.WithContext(ctx).UnderlyingDB().Omit("content", "content_last_snapshot").Where(
+		"action != ?", "delete",
+	).Where("content_hash != content_last_snapshot_hash").
+		Find(&mList).Error
+
+	if err != nil {
+		return nil, err
+	}
+
+	list := make([]*domain.Note, 0, len(mList))
+	for _, m := range mList {
+		list = append(list, r.toDomainMeta(m))
 	}
 	return list, nil
 }
@@ -1717,6 +1895,50 @@ func (r *noteRepository) GetByPathHashAndPathIncludeRecycle(ctx context.Context,
 		return nil, err
 	}
 	return r.toDomain(m, uid)
+}
+
+// GetMetaByPathHashAndPathIncludeRecycle restricts the hash lookup to the requested path
+// and returns metadata without reading disk content/snapshot files.
+// GetMetaByPathHashAndPathIncludeRecycle 按完整路径与路径哈希获取笔记元数据（不读取正文/快照文件），
+// 过滤条件与 GetByPathHashAndPathIncludeRecycle 一致；path 为空时保留相同的状态过滤与歧义守卫。
+func (r *noteRepository) GetMetaByPathHashAndPathIncludeRecycle(ctx context.Context, pathHash, path string, vaultID, uid int64, isRecycle bool) (*domain.Note, error) {
+	u := r.note(uid).Note
+	if path == "" {
+		guard := u.WithContext(ctx).Where(u.VaultID.Eq(vaultID), u.PathHash.Eq(pathHash))
+		q := u.WithContext(ctx).Where(u.VaultID.Eq(vaultID), u.PathHash.Eq(pathHash))
+		if isRecycle {
+			guard = guard.Where(u.Action.Eq("delete"), u.Rename.Eq(0), u.ContentPurged.Eq(0))
+			q = q.Where(u.Action.Eq("delete"), u.Rename.Eq(0), u.ContentPurged.Eq(0))
+		} else {
+			guard = guard.Where(u.Action.Neq("delete"))
+			q = q.Where(u.Action.Neq("delete"))
+		}
+		if err := requireUnambiguousPath(guard.UnderlyingDB()); err != nil {
+			return nil, err
+		}
+		m, err := q.First()
+		if err != nil {
+			return nil, err
+		}
+		return r.toDomainMeta(m), nil
+	}
+
+	q := u.WithContext(ctx).Where(
+		u.VaultID.Eq(vaultID),
+		u.PathHash.Eq(pathHash),
+		u.Path.Eq(path),
+	)
+	if isRecycle {
+		q = q.Where(u.Action.Eq("delete"), u.Rename.Eq(0), u.ContentPurged.Eq(0))
+	} else {
+		q = q.Where(u.Action.Neq("delete"))
+	}
+
+	m, err := q.First()
+	if err != nil {
+		return nil, err
+	}
+	return r.toDomainMeta(m), nil
 }
 
 // GetAllByPathHashAndPath restricts the hash lookup to the requested path.

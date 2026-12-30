@@ -411,8 +411,9 @@ func (s *vaultService) ForceDeleteDataItem(ctx context.Context, uid int64, vault
 	}
 
 	if itemType == "note" {
-		// A. Get note details by ID
-		note, err := s.noteRepo.GetByID(ctx, itemID, uid)
+		// A. Get note metadata by ID (no disk content read, so ghost notes can still be force-deleted)
+		// A. 按 ID 获取笔记元数据（不读磁盘正文，缺正文的幽灵笔记也可强制删除）
+		note, err := s.noteRepo.GetMetaByID(ctx, itemID, uid)
 		if err != nil {
 			return err
 		}

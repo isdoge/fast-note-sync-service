@@ -37,15 +37,15 @@ func TestEvictExpiredSyncDownloads(t *testing.T) {
 	live := make(chan struct{})
 	closed := make(chan struct{})
 	close(closed)
-	syncDownloadCacheMap.Store("ttl-live_file", &syncDownloadEntry{UpdatedAt: now.Add(-20 * time.Minute), ConnDone: live})
-	syncDownloadCacheMap.Store("ttl-closed_file", &syncDownloadEntry{UpdatedAt: now.Add(-20 * time.Minute), ConnDone: closed})
-	defer syncDownloadCacheMap.Delete("ttl-live_file")
-	defer syncDownloadCacheMap.Delete("ttl-closed_file")
+	syncDownloadCacheMap.Store(syncDownloadKey(1, "ttl-live", "file"), &syncDownloadEntry{UpdatedAt: now.Add(-20 * time.Minute), ConnDone: live})
+	syncDownloadCacheMap.Store(syncDownloadKey(1, "ttl-closed", "file"), &syncDownloadEntry{UpdatedAt: now, ConnDone: closed})
+	defer syncDownloadCacheMap.Delete(syncDownloadKey(1, "ttl-live", "file"))
+	defer syncDownloadCacheMap.Delete(syncDownloadKey(1, "ttl-closed", "file"))
 	evictExpiredSyncDownloads(now)
-	if _, ok := syncDownloadGet("ttl-live", "file"); !ok {
+	if _, ok := syncDownloadGet(1, "ttl-live", "file"); !ok {
 		t.Fatal("live entry was evicted")
 	}
-	if _, ok := syncDownloadGet("ttl-closed", "file"); ok {
+	if _, ok := syncDownloadCacheMap.Load(syncDownloadKey(1, "ttl-closed", "file")); ok {
 		t.Fatal("closed entry was kept")
 	}
 }
@@ -70,7 +70,7 @@ func TestSyncDownloadDropStale(t *testing.T) {
 		}
 	})
 
-	syncDownloadDropStale(connA, "note", "drop-new")
+	syncDownloadDropStale(0, connA, "note", "drop-new")
 
 	if _, ok := syncDownloadCacheMap.Load("drop-old_note"); ok {
 		t.Fatal("old round entry of the same connection and type must be dropped")
@@ -82,8 +82,35 @@ func TestSyncDownloadDropStale(t *testing.T) {
 	}
 
 	// 无连接信号时不做任何清理
-	syncDownloadDropStale(nil, "note", "drop-new")
+	syncDownloadDropStale(0, nil, "note", "drop-new")
 	if _, ok := syncDownloadCacheMap.Load("drop-nil_note"); !ok {
 		t.Fatal("nil connection signal must not drop anything")
+	}
+}
+
+func TestSyncDownloadCompletionTTLAndUserIsolation(t *testing.T) {
+	conn := make(chan struct{})
+	ctx := t.Name()
+	for _, uid := range []int64{1, 2} {
+		e := newTestDownloadEntry(ctx, 1, 1)
+		e.ConnDone = conn
+		syncDownloadStore(uid, ctx, "note", e)
+		defer syncDownloadDelete(uid, ctx, "note")
+	}
+	a, ok := syncDownloadGet(1, ctx, "note")
+	b, ok2 := syncDownloadGet(2, ctx, "note")
+	if !ok || !ok2 || a == b || a.UID != 1 || b.UID != 2 {
+		t.Fatal("不同用户的同名上下文必须独立")
+	}
+	syncDownloadDropStale(1, conn, "note", "new")
+	if _, ok := syncDownloadGet(2, ctx, "note"); !ok {
+		t.Fatal("新一轮不能清掉另一用户的条目")
+	}
+	now := time.Now()
+	b.mu.Lock()
+	b.completedAt = now
+	b.mu.Unlock()
+	if syncDownloadExpired(b, now.Add(59*time.Second)) || !syncDownloadExpired(b, now.Add(61*time.Second)) {
+		t.Fatal("已完成条目应只保留约 60 秒")
 	}
 }

@@ -66,12 +66,35 @@ type userWriteQueue struct {
 	key      string
 	ch       chan writeOp
 	lastUsed atomic.Int64
-	closed   atomic.Bool
-	workerWg sync.WaitGroup
 
-	// Used to notify worker to stop
-	// 用于通知 worker 停止
-	stopCh chan struct{}
+	// pending counts operations accepted into this queue but not yet finished
+	// executing (queued + running). It is incremented under Manager.mu at
+	// enqueue time and decremented only after the op function returns, so
+	// doCleanup can never observe a transient zero between dequeue and run.
+	// pending 统计已入队但尚未执行完成的操作数（排队中 + 执行中）。在持有
+	// Manager.mu 入队时递增，直到 op 函数返回后才递减，因此 doCleanup 不会
+	// 在出队与开始执行之间的空隙观察到瞬时为零。
+	pending atomic.Int32
+
+	// closed is protected by Manager.mu.
+	// closed 由 Manager.mu 保护。
+	closed bool
+
+	// stopOnce guarantees stopCh is closed at most once across doCleanup and Shutdown.
+	// stopOnce 保证 doCleanup 与 Shutdown 并发时 stopCh 最多关闭一次。
+	stopOnce sync.Once
+	stopCh   chan struct{}
+
+	// doneCh is closed by the worker goroutine only after all queued ops are drained
+	// and the queue entry has been removed from Manager.queues.
+	// doneCh 仅在 worker 排空所有已排队操作并从 Manager.queues 移除条目后关闭。
+	doneCh chan struct{}
+}
+
+func (q *userWriteQueue) stop() {
+	q.stopOnce.Do(func() {
+		close(q.stopCh)
+	})
 }
 
 // Manager manages write queues for all identifiers
@@ -80,18 +103,21 @@ type Manager struct {
 	config Config
 	logger *zap.Logger
 
-	queues sync.Map // map[string]*userWriteQueue
+	mu     sync.Mutex
+	closed bool
+	queues map[string]*userWriteQueue
 
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	mu     sync.RWMutex
-	closed bool
+	workerWg sync.WaitGroup
 
 	// Cleanup goroutine control
 	// 清理 goroutine 控制
 	cleanupWg   sync.WaitGroup
 	cleanupDone chan struct{}
+
+	shutdownDone chan struct{}
 }
 
 // New creates write queue manager
@@ -125,12 +151,14 @@ func New(cfg *Config, logger *zap.Logger) *Manager {
 	ctx, cancel := context.WithCancel(context.Background())
 
 	m := &Manager{
-		config:      *cfg,
-		logger:      logger,
-		ctx:         ctx,
-		cancel:      cancel,
-		closed:      false,
-		cleanupDone: make(chan struct{}),
+		config:       *cfg,
+		logger:       logger,
+		queues:       make(map[string]*userWriteQueue),
+		ctx:          ctx,
+		cancel:       cancel,
+		closed:       false,
+		cleanupDone:  make(chan struct{}),
+		shutdownDone: make(chan struct{}),
 	}
 
 	// Start idle queue cleanup goroutine
@@ -151,18 +179,8 @@ func New(cfg *Config, logger *zap.Logger) *Manager {
 // Execute 执行写操作
 // 写操作会被串行化执行，同一标识的写操作按 FIFO 顺序处理
 func (m *Manager) Execute(ctx context.Context, key string, fn func() error) error {
-	m.mu.RLock()
-	if m.closed {
-		m.mu.RUnlock()
-		return ErrWriteQueueClosed
-	}
-	m.mu.RUnlock()
-
-	// Get or create write queue
-	// 获取或创建写队列
-	queue := m.getOrCreateQueue(key)
-	if queue == nil {
-		return ErrWriteQueueClosed
+	if ctx == nil {
+		ctx = context.Background()
 	}
 
 	// Create write operation
@@ -174,16 +192,67 @@ func (m *Manager) Execute(ctx context.Context, key string, fn func() error) erro
 		result: result,
 	}
 
-	// Try submitting to queue
-	// 尝试提交到队列
-	select {
-	case queue.ch <- op:
-		// Operation submitted
-		// 操作已提交
-	default:
-		// Queue full
-		// 队列已满
-		return ErrWriteQueueFull
+	// Atomically lookup/create queue and enqueue while holding m.mu.
+	// If an existing queue for this key is currently shutting down, wait for its
+	// worker to exit completely before creating a replacement worker so that the
+	// per-key serial execution invariant is strictly preserved.
+	// 在持有 m.mu 时原子地查找/创建队列并入队。
+	// 若该 key 的旧队列正在关闭，则等待其 worker 完全退出后再创建新 worker，
+	// 严格保证同一 key 的串行执行不变量。
+	for {
+		m.mu.Lock()
+		if m.closed {
+			m.mu.Unlock()
+			return ErrWriteQueueClosed
+		}
+
+		queue := m.queues[key]
+		if queue != nil && queue.closed {
+			doneCh := queue.doneCh
+			m.mu.Unlock()
+
+			select {
+			case <-doneCh:
+				continue
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-m.ctx.Done():
+				return ErrWriteQueueClosed
+			}
+		}
+
+		if queue == nil {
+			queue = &userWriteQueue{
+				key:    key,
+				ch:     make(chan writeOp, m.config.QueueCapacity),
+				stopCh: make(chan struct{}),
+				doneCh: make(chan struct{}),
+			}
+			queue.lastUsed.Store(time.Now().UnixNano())
+			m.queues[key] = queue
+			m.workerWg.Add(1)
+			go m.worker(queue)
+
+			m.logger.Debug("created write queue for identifier",
+				zap.String("key", key),
+				zap.Int("capacity", m.config.QueueCapacity))
+		}
+
+		queue.lastUsed.Store(time.Now().UnixNano())
+
+		// Count the op before it can be observed by the worker so cleanup never
+		// sees a transient zero between dequeue and execution.
+		// 在 op 可能被 worker 观察到之前先计数，避免清理在出队与执行之间看到瞬时为零。
+		queue.pending.Add(1)
+		select {
+		case queue.ch <- op:
+			m.mu.Unlock()
+		default:
+			queue.pending.Add(-1)
+			m.mu.Unlock()
+			return ErrWriteQueueFull
+		}
+		break
 	}
 
 	// Wait for result or timeout
@@ -195,77 +264,40 @@ func (m *Manager) Execute(ctx context.Context, key string, fn func() error) erro
 			timeout = remaining
 		}
 	}
+	if timeout < 0 {
+		timeout = 0
+	}
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 
 	select {
 	case err := <-result:
 		return err
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-time.After(timeout):
+	case <-timer.C:
+		// If the caller's context deadline elapsed, report that instead of a
+		// generic queue timeout so deadline semantics stay deterministic.
+		// 若调用方 context 已超时，优先返回 context 错误而非通用队列超时。
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+			return context.DeadlineExceeded
+		}
 		return ErrWriteTimeout
 	case <-m.ctx.Done():
-		return ErrWriteQueueClosed
-	}
-}
-
-// getOrCreateQueue gets or creates write queue (lazy loading)
-// getOrCreateQueue 获取或创建写队列（懒加载）
-func (m *Manager) getOrCreateQueue(key string) *userWriteQueue {
-	// Try to get existing queue first
-	// 先尝试获取已存在的队列
-	if v, ok := m.queues.Load(key); ok {
-		queue := v.(*userWriteQueue)
-		if !queue.closed.Load() {
-			queue.lastUsed.Store(time.Now().UnixNano())
-			return queue
+		// Shutdown may cancel after the worker has already delivered the
+		// result; prefer the completed result over reporting closed.
+		// Shutdown 可能在 worker 已交付结果后才取消，优先返回已完成的结果。
+		select {
+		case err := <-result:
+			return err
+		default:
+			return ErrWriteQueueClosed
 		}
 	}
-
-	// Check if already closed
-	// 检查是否已关闭
-	m.mu.RLock()
-	if m.closed {
-		m.mu.RUnlock()
-		return nil
-	}
-	m.mu.RUnlock()
-
-	// Create new queue
-	// 创建新队列
-	queue := &userWriteQueue{
-		key:    key,
-		ch:     make(chan writeOp, m.config.QueueCapacity),
-		stopCh: make(chan struct{}),
-	}
-	queue.lastUsed.Store(time.Now().UnixNano())
-
-	// Use LoadOrStore to ensure only one queue is created
-	// 使用 LoadOrStore 确保只有一个队列被创建
-	actual, loaded := m.queues.LoadOrStore(key, queue)
-	if loaded {
-		existingQueue := actual.(*userWriteQueue)
-		if !existingQueue.closed.Load() {
-			// Existing queue, close new one
-			// 已存在队列，关闭新创建的
-			close(queue.stopCh)
-			existingQueue.lastUsed.Store(time.Now().UnixNano())
-			return existingQueue
-		}
-		// Existing queue is closed, need to replace
-		// 已存在的队列已关闭，需要替换
-		m.queues.Store(key, queue)
-	}
-
-	// Start worker goroutine (lazy loading)
-	// 启动 worker goroutine（懒加载）
-	queue.workerWg.Add(1)
-	go m.worker(queue)
-
-	m.logger.Debug("created write queue for identifier",
-		zap.String("key", key),
-		zap.Int("capacity", m.config.QueueCapacity))
-
-	return queue
 }
 
 // maxBatchDrain caps how many additional already-queued ops a worker will pull and
@@ -282,9 +314,17 @@ const maxBatchDrain = 50
 // worker worker goroutine handling single write queue
 // worker 处理单队列的 worker goroutine
 func (m *Manager) worker(queue *userWriteQueue) {
-	defer queue.workerWg.Done()
 	defer func() {
-		queue.closed.Store(true)
+		m.mu.Lock()
+		queue.closed = true
+		if m.queues[queue.key] == queue {
+			delete(m.queues, queue.key)
+		}
+		m.mu.Unlock()
+
+		close(queue.doneCh)
+		m.workerWg.Done()
+
 		m.logger.Debug("write queue worker stopped",
 			zap.String("key", queue.key))
 	}()
@@ -334,6 +374,11 @@ func (m *Manager) drainBatch(queue *userWriteQueue, n int) {
 // executeOp executes single write operation
 // executeOp 执行单个写操作
 func (m *Manager) executeOp(queue *userWriteQueue, op writeOp) {
+	defer func() {
+		queue.lastUsed.Store(time.Now().UnixNano())
+		queue.pending.Add(-1)
+	}()
+
 	queue.lastUsed.Store(time.Now().UnixNano())
 
 	// Check if context is cancelled
@@ -380,7 +425,11 @@ func (m *Manager) drainQueue(queue *userWriteQueue) {
 func (m *Manager) cleanupIdleQueues() {
 	defer m.cleanupWg.Done()
 
-	ticker := time.NewTicker(m.config.IdleTimeout / 2)
+	interval := m.config.IdleTimeout / 2
+	if interval <= 0 {
+		interval = time.Millisecond
+	}
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
 	for {
@@ -401,33 +450,35 @@ func (m *Manager) doCleanup() {
 	now := time.Now().UnixNano()
 	idleThreshold := m.config.IdleTimeout.Nanoseconds()
 
-	m.queues.Range(func(keyObj, value interface{}) bool {
-		key := keyObj.(string)
-		queue := value.(*userWriteQueue)
+	m.mu.Lock()
+	defer m.mu.Unlock()
 
-		// Check if idle timeout
-		// 检查是否空闲超时
-		lastUsed := queue.lastUsed.Load()
-		if now-lastUsed > idleThreshold {
-			// Check if queue is empty
-			// 检查队列是否为空
-			if len(queue.ch) == 0 && !queue.closed.Load() {
-				m.logger.Debug("cleaning up idle write queue",
-					zap.String("key", key),
-					zap.Duration("idleTime", time.Duration(now-lastUsed)))
+	if m.closed {
+		return
+	}
 
-				// Mark closed and notify worker to stop
-				// 标记关闭并通知 worker 停止
-				queue.closed.Store(true)
-				close(queue.stopCh)
-
-				// Delete from map
-				// 从 map 中删除
-				m.queues.Delete(key)
-			}
+	for key, queue := range m.queues {
+		if queue.closed {
+			continue
 		}
-		return true
-	})
+
+		// Check if idle timeout and no pending or in-flight operations
+		// 检查是否空闲超时且无排队或正在执行的操作
+		lastUsed := queue.lastUsed.Load()
+		if now-lastUsed > idleThreshold && len(queue.ch) == 0 && queue.pending.Load() == 0 {
+			m.logger.Debug("cleaning up idle write queue",
+				zap.String("key", key),
+				zap.Duration("idleTime", time.Duration(now-lastUsed)))
+
+			// Mark closed and notify worker to stop.
+			// Keep the entry in m.queues until the worker exits so concurrent Execute
+			// calls wait on queue.doneCh before spawning a replacement worker.
+			// 标记关闭并通知 worker 停止；条目保留在 m.queues 中直到 worker 退出，
+			// 使并发 Execute 等待 queue.doneCh 后再创建替代 worker。
+			queue.closed = true
+			queue.stop()
+		}
+	}
 }
 
 // Shutdown closes write queue manager, waits for all operations to complete
@@ -437,10 +488,20 @@ func (m *Manager) doCleanup() {
 func (m *Manager) Shutdown(ctx context.Context) error {
 	m.mu.Lock()
 	if m.closed {
+		done := m.shutdownDone
 		m.mu.Unlock()
-		return nil
+		select {
+		case <-done:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 	m.closed = true
+	for _, queue := range m.queues {
+		queue.closed = true
+		queue.stop()
+	}
 	m.mu.Unlock()
 
 	m.logger.Info("write queue manager shutting down")
@@ -449,46 +510,18 @@ func (m *Manager) Shutdown(ctx context.Context) error {
 	// 停止清理 goroutine
 	close(m.cleanupDone)
 
-	// Wait for all workers to complete
-	// 等待所有队列的 worker 完成
-	done := make(chan struct{})
+	// Wait for all workers and cleanup goroutine to complete
+	// 等待所有队列的 worker 和清理 goroutine 完成
 	go func() {
-		// Notify all queues to stop
-		// 通知所有队列停止
-		m.queues.Range(func(key, value interface{}) bool {
-			queue := value.(*userWriteQueue)
-			if !queue.closed.Load() {
-				queue.closed.Store(true)
-				select {
-				case <-queue.stopCh:
-					// Already closed
-					// 已关闭
-				default:
-					close(queue.stopCh)
-				}
-			}
-			return true
-		})
-
-		// Wait for all workers to complete
-		// 等待所有 worker 完成
-		m.queues.Range(func(key, value interface{}) bool {
-			queue := value.(*userWriteQueue)
-			queue.workerWg.Wait()
-			return true
-		})
-
-		// Wait for cleanup goroutine to complete
-		// 等待清理 goroutine 完成
+		m.workerWg.Wait()
 		m.cleanupWg.Wait()
-
-		close(done)
+		m.cancel()
+		close(m.shutdownDone)
 	}()
 
 	select {
-	case <-done:
+	case <-m.shutdownDone:
 		m.logger.Info("write queue manager shutdown completed")
-		m.cancel()
 		return nil
 	case <-ctx.Done():
 		m.logger.Warn("write queue manager shutdown timeout, forcing cancellation")
@@ -500,22 +533,25 @@ func (m *Manager) Shutdown(ctx context.Context) error {
 // QueueCount returns current active queue count
 // QueueCount 返回当前活跃队列数量
 func (m *Manager) QueueCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
 	count := 0
-	m.queues.Range(func(key, value interface{}) bool {
-		queue := value.(*userWriteQueue)
-		if !queue.closed.Load() {
+	for _, queue := range m.queues {
+		if !queue.closed {
 			count++
 		}
-		return true
-	})
+	}
 	return count
 }
 
 // QueuedCount returns number of operations waiting in specific queue
 // QueuedCount 返回指定队列中等待的操作数
 func (m *Manager) QueuedCount(key string) int {
-	if v, ok := m.queues.Load(key); ok {
-		queue := v.(*userWriteQueue)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if queue, ok := m.queues[key]; ok && !queue.closed {
 		return len(queue.ch)
 	}
 	return 0
@@ -524,8 +560,8 @@ func (m *Manager) QueuedCount(key string) int {
 // IsClosed returns if manager is closed
 // IsClosed 返回管理器是否已关闭
 func (m *Manager) IsClosed() bool {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	return m.closed
 }
 
@@ -540,13 +576,18 @@ type Metrics struct {
 // GetMetrics gets current metrics
 // GetMetrics 获取当前指标
 func (m *Manager) GetMetrics() Metrics {
-	m.mu.RLock()
-	closed := m.closed
-	m.mu.RUnlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
 
+	active := 0
+	for _, queue := range m.queues {
+		if !queue.closed {
+			active++
+		}
+	}
 	return Metrics{
 		QueueCapacity: m.config.QueueCapacity,
-		ActiveQueues:  m.QueueCount(),
-		IsClosed:      closed,
+		ActiveQueues:  active,
+		IsClosed:      m.closed,
 	}
 }

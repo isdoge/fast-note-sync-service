@@ -158,12 +158,18 @@ func registerHistoryTools(srv *mcpsrv.MCPServer, appContainer *app.App, wss *pkg
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 
-		note, err := historySvc.RestoreFromHistory(ctx, uid, id)
+		// 解析历史所属库名并交给服务层校验目标笔记同库，确保 MCP 同样保持库隔离。
+		// Resolve the history's vault and pass it so the service rejects cross-vault target notes too.
+		vault := historyVaultName(ctx, appContainer, uid, history.VaultID)
+		if vault == "" {
+			return mcp.NewToolResultError(fmt.Sprintf("vault not found for history %d", id)), nil
+		}
+
+		note, err := historySvc.RestoreFromHistory(ctx, uid, id, vault)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 
-		vault := historyVaultName(ctx, appContainer, uid, history.VaultID)
 		if wss != nil {
 			wss.BroadcastToUser(uid, code.Success.WithData(note).WithVault(vault), "NoteSyncModify")
 		}
