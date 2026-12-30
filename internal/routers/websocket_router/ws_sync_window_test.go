@@ -47,7 +47,7 @@ func runNoteWindowCase(t *testing.T, tc syncWindowCase, lastTime int64) map[stri
 	a := app.NewTestApp(&app.Services{NoteService: n, VaultService: v})
 	c, messages := newSyncDeletePeer(t, a)
 	ctx := t.Name()
-	t.Cleanup(func() { syncDownloadDelete(ctx, "note") })
+	t.Cleanup(func() { syncDownloadDelete(1, ctx, "note") })
 
 	const mt = int64(1700000000000)
 	serverRow := &dto.NoteDTO{Path: "a.md", PathHash: "h", ContentHash: tc.serverHash, Mtime: tc.serverMtime}
@@ -78,7 +78,7 @@ func runFileWindowCase(t *testing.T, tc syncWindowCase, lastTime int64) map[stri
 	a.Config().App.TempPath = t.TempDir()
 	c, messages := newSyncDeletePeer(t, a)
 	ctx := t.Name()
-	t.Cleanup(func() { syncDownloadDelete(ctx, "file") })
+	t.Cleanup(func() { syncDownloadDelete(1, ctx, "file") })
 
 	const mt = int64(1700000000000)
 	serverRow := &dto.FileDTO{Path: "a.md", PathHash: "h", ContentHash: tc.serverHash, Mtime: tc.serverMtime}
@@ -108,7 +108,7 @@ func runSettingWindowCase(t *testing.T, tc syncWindowCase, lastTime int64) map[s
 	a := app.NewTestApp(&app.Services{SettingService: s, VaultService: v})
 	c, messages := newSyncDeletePeer(t, a)
 	ctx := t.Name()
-	t.Cleanup(func() { syncDownloadDelete(ctx, "setting") })
+	t.Cleanup(func() { syncDownloadDelete(1, ctx, "setting") })
 
 	serverRow := &dto.SettingDTO{Path: "a.md", PathHash: "h", ContentHash: tc.serverHash, Mtime: tc.serverMtime}
 	if tc.serverAction != "" {
@@ -207,7 +207,7 @@ func TestSyncWindow_PathHashCollisionNotConfused(t *testing.T) {
 		a := app.NewTestApp(&app.Services{NoteService: n, VaultService: v})
 		c, messages := newSyncDeletePeer(t, a)
 		ctx := t.Name()
-		t.Cleanup(func() { syncDownloadDelete(ctx, "note") })
+		t.Cleanup(func() { syncDownloadDelete(1, ctx, "note") })
 		// 服务端只有 BB.md；客户端上报同哈希的 Aa.md 与 BB.md。
 		n.On("ListByLastTime", mock.Anything, int64(1), mock.Anything).Return([]*dto.NoteDTO{}, nil)
 		n.On("GetPathsMetaBatch", mock.Anything, int64(1), "v", mock.Anything).
@@ -232,7 +232,7 @@ func TestSyncWindow_PathHashCollisionNotConfused(t *testing.T) {
 		a.Config().App.TempPath = t.TempDir()
 		c, messages := newSyncDeletePeer(t, a)
 		ctx := t.Name()
-		t.Cleanup(func() { syncDownloadDelete(ctx, "file") })
+		t.Cleanup(func() { syncDownloadDelete(1, ctx, "file") })
 		f.On("ListByLastTime", mock.Anything, int64(1), mock.Anything).Return([]*dto.FileDTO{}, nil)
 		// 服务端只有 BB.md；客户端上报同哈希的 Aa.md 与 BB.md。
 		f.On("GetPathsMetaBatch", mock.Anything, int64(1), "v", mock.Anything).
@@ -256,7 +256,7 @@ func TestSyncWindow_PathHashCollisionNotConfused(t *testing.T) {
 		a := app.NewTestApp(&app.Services{SettingService: s, VaultService: v})
 		c, messages := newSyncDeletePeer(t, a)
 		ctx := t.Name()
-		t.Cleanup(func() { syncDownloadDelete(ctx, "setting") })
+		t.Cleanup(func() { syncDownloadDelete(1, ctx, "setting") })
 		// 配置清单按哈希索引：两条同哈希条目在去重后只剩一条（既有语义），
 		// 服务端行路径为 BB.md，客户端条目路径 Aa.md 与之不等 → 不跳过。
 		s.On("Sync", mock.Anything, int64(1), mock.Anything).Return([]*dto.SettingDTO{}, nil)
@@ -280,7 +280,7 @@ func TestSyncWindow_FileSkipCreatesNoUploadSession(t *testing.T) {
 	a.Config().App.TempPath = t.TempDir()
 	c, messages := newSyncDeletePeer(t, a)
 	ctx := t.Name()
-	t.Cleanup(func() { syncDownloadDelete(ctx, "file") })
+	t.Cleanup(func() { syncDownloadDelete(1, ctx, "file") })
 
 	f.On("ListByLastTime", mock.Anything, int64(1), mock.Anything).Return([]*dto.FileDTO{}, nil)
 	f.On("GetPathsMetaBatch", mock.Anything, int64(1), "v", mock.Anything).
@@ -314,7 +314,7 @@ func TestSyncWindow_FileSkipNoWarningWithoutFileWrite(t *testing.T) {
 			// 只授予附件读权限，无 file_w。
 			c.Scope = "p:ws f:file_r"
 			ctx := t.Name()
-			t.Cleanup(func() { syncDownloadDelete(ctx, "file") })
+			t.Cleanup(func() { syncDownloadDelete(1, ctx, "file") })
 
 			serverRow := &dto.FileDTO{Path: "a.md", PathHash: "h", ContentHash: tc.serverHash, Mtime: tc.serverMtime}
 			if tc.serverAction != "" {
@@ -353,7 +353,7 @@ func TestSyncWindow_SettingSkipNoWarningWithoutConfigWrite(t *testing.T) {
 	// 只授予配置读权限，无 config_w。
 	c.Scope = "p:ws f:config_r"
 	ctx := t.Name()
-	t.Cleanup(func() { syncDownloadDelete(ctx, "setting") })
+	t.Cleanup(func() { syncDownloadDelete(1, ctx, "setting") })
 
 	s.On("Sync", mock.Anything, int64(1), mock.Anything).Return([]*dto.SettingDTO{}, nil)
 	s.On("GetByPathHashesMetaBatch", mock.Anything, int64(1), "v", mock.Anything).
@@ -389,7 +389,7 @@ func TestSyncWindow_NoteHashDiffRegistersDiffMergePath(t *testing.T) {
 	c.Server.ClientInfo(c, wsMsg("ClientInfo", map[string]any{"offlineSyncStrategy": "ignoreTimeMerge"}))
 	syncDeleteMessage(t, messages, "ClientInfo")
 	ctx := t.Name()
-	t.Cleanup(func() { syncDownloadDelete(ctx, "note") })
+	t.Cleanup(func() { syncDownloadDelete(1, ctx, "note") })
 
 	n.On("ListByLastTime", mock.Anything, int64(1), mock.Anything).Return([]*dto.NoteDTO{}, nil)
 	n.On("GetPathsMetaBatch", mock.Anything, int64(1), "v", mock.Anything).
@@ -414,7 +414,7 @@ func TestSyncWindow_MixedInWindowAndOutOfWindow(t *testing.T) {
 	a := app.NewTestApp(&app.Services{NoteService: n, VaultService: v})
 	c, messages := newSyncDeletePeer(t, a)
 	ctx := t.Name()
-	t.Cleanup(func() { syncDownloadDelete(ctx, "note") })
+	t.Cleanup(func() { syncDownloadDelete(1, ctx, "note") })
 
 	// 窗口内：b.md 哈希不同且服务端更新 → needModify；
 	// 窗口外：a.md 与服务端一致 → 跳过；c.md 服务端没有 → 上传。
@@ -445,7 +445,7 @@ func TestSyncWindow_BatchQueryErrorFallsBackToUpload(t *testing.T) {
 		a := app.NewTestApp(&app.Services{NoteService: n, VaultService: v})
 		c, messages := newSyncDeletePeer(t, a)
 		ctx := t.Name()
-		t.Cleanup(func() { syncDownloadDelete(ctx, "note") })
+		t.Cleanup(func() { syncDownloadDelete(1, ctx, "note") })
 		n.On("ListByLastTime", mock.Anything, int64(1), mock.Anything).Return([]*dto.NoteDTO{}, nil)
 		n.On("GetPathsMetaBatch", mock.Anything, int64(1), "v", mock.Anything).Return(nil, errBoom).Once()
 		NewNoteWSHandler(a).doNoteSync(c, &dto.NoteSyncRequest{
@@ -463,7 +463,7 @@ func TestSyncWindow_BatchQueryErrorFallsBackToUpload(t *testing.T) {
 		a.Config().App.TempPath = t.TempDir()
 		c, messages := newSyncDeletePeer(t, a)
 		ctx := t.Name()
-		t.Cleanup(func() { syncDownloadDelete(ctx, "file") })
+		t.Cleanup(func() { syncDownloadDelete(1, ctx, "file") })
 		f.On("ListByLastTime", mock.Anything, int64(1), mock.Anything).Return([]*dto.FileDTO{}, nil)
 		f.On("GetPathsMetaBatch", mock.Anything, int64(1), "v", mock.Anything).Return(nil, errBoom).Once()
 		NewFileWSHandler(a).doFileSync(c, &dto.FileSyncRequest{
@@ -480,7 +480,7 @@ func TestSyncWindow_BatchQueryErrorFallsBackToUpload(t *testing.T) {
 		a := app.NewTestApp(&app.Services{SettingService: s, VaultService: v})
 		c, messages := newSyncDeletePeer(t, a)
 		ctx := t.Name()
-		t.Cleanup(func() { syncDownloadDelete(ctx, "setting") })
+		t.Cleanup(func() { syncDownloadDelete(1, ctx, "setting") })
 		s.On("Sync", mock.Anything, int64(1), mock.Anything).Return([]*dto.SettingDTO{}, nil)
 		s.On("GetByPathHashesMetaBatch", mock.Anything, int64(1), "v", mock.Anything).Return(nil, errBoom).Once()
 		NewSettingWSHandler(a).doSettingSync(c, &dto.SettingSyncRequest{
@@ -501,7 +501,7 @@ func TestSyncWindow_LegacyClientWithoutPathNotCompared(t *testing.T) {
 	a := app.NewTestApp(&app.Services{NoteService: n, VaultService: v})
 	c, messages := newSyncDeletePeer(t, a)
 	ctx := t.Name()
-	t.Cleanup(func() { syncDownloadDelete(ctx, "note") })
+	t.Cleanup(func() { syncDownloadDelete(1, ctx, "note") })
 
 	n.On("ListByLastTime", mock.Anything, int64(1), mock.Anything).Return([]*dto.NoteDTO{}, nil)
 	// 无路径条目不进批量查询（paths 为空列表）。
@@ -530,7 +530,7 @@ func TestSyncWindow_PassesAllRemainingPathsToBatchQuery(t *testing.T) {
 	a := app.NewTestApp(&app.Services{NoteService: n, VaultService: v})
 	c, messages := newSyncDeletePeer(t, a)
 	ctx := t.Name()
-	t.Cleanup(func() { syncDownloadDelete(ctx, "note") })
+	t.Cleanup(func() { syncDownloadDelete(1, ctx, "note") })
 
 	n.On("ListByLastTime", mock.Anything, int64(1), mock.Anything).Return([]*dto.NoteDTO{}, nil)
 	var gotPaths []string

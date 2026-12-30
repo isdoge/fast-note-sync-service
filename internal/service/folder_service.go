@@ -1090,15 +1090,16 @@ func (s *folderService) SyncResourceFID(ctx context.Context, uid int64, vaultID 
 }
 
 func (s *folderService) doSyncResourceFID(ctx context.Context, uid int64, vaultID int64, noteIDs []int64, fileIDs []int64) error {
-	// Sync notes
-	// 同步笔记
+	// Sync notes (metadata-only: FID sync only needs ID/Path/FID/Action and must
+	// not fail on ghost notes whose content.txt is missing)
+	// 同步笔记（仅元数据：FID 同步只需要 ID/Path/FID/Action，缺正文的幽灵笔记不应中断）
 	var notes []*domain.Note
 	var err error
 	if len(noteIDs) > 0 {
-		notes, err = s.noteRepo.ListByIDs(ctx, noteIDs, uid)
+		notes, err = s.noteRepo.ListByIDsMeta(ctx, noteIDs, uid)
 	} else if len(noteIDs) == 0 && len(fileIDs) == 0 {
 		// 全量同步
-		notes, err = s.noteRepo.ListByUpdatedTimestamp(ctx, 0, vaultID, uid)
+		notes, err = s.noteRepo.ListByUpdatedTimestampMeta(ctx, 0, vaultID, uid)
 	}
 
 	if err == nil {

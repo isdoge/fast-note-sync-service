@@ -93,7 +93,7 @@ func TestNoteHistoryHandler_Restore_Success(t *testing.T) {
 	mockSvc := new(svcmocks.MockNoteHistoryService)
 
 	restoredNote := &dto.NoteDTO{ID: 1, Path: "note1.md", Action: ""}
-	mockSvc.On("RestoreFromHistory", mock.Anything, int64(1), int64(10)).
+	mockSvc.On("RestoreFromHistory", mock.Anything, int64(1), int64(10), "main").
 		Return(restoredNote, nil)
 
 	handler := newTestNoteHistoryHandler(mockSvc)
@@ -140,5 +140,5 @@ func TestNoteHistoryHandler_Restore_RestrictedTokenOtherVaultRejected(t *testing
 	handler.Restore(c)
 
 	assertResponseCode(t, w, code.ErrorAuthTokenScopeRestricted.Code())
-	mockSvc.AssertNotCalled(t, "RestoreFromHistory", mock.Anything, mock.Anything, mock.Anything)
+	mockSvc.AssertNotCalled(t, "RestoreFromHistory", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 }

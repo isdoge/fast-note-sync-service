@@ -6,6 +6,7 @@ import (
 
 	"github.com/haierkeys/fast-note-sync-service/internal/app"
 	"github.com/haierkeys/fast-note-sync-service/internal/dto"
+	"github.com/haierkeys/fast-note-sync-service/internal/synccursor"
 	pkgapp "github.com/haierkeys/fast-note-sync-service/pkg/app"
 	"github.com/haierkeys/fast-note-sync-service/pkg/code"
 	logpkg "github.com/haierkeys/fast-note-sync-service/pkg/logger"
@@ -115,7 +116,7 @@ func (h *FolderWSHandler) FolderSync(c *pkgapp.WebsocketClient, msg *pkgapp.WebS
 // doFolderSync runs the core folder differential sync logic
 func (h *FolderWSHandler) doFolderSync(c *pkgapp.WebsocketClient, params *dto.FolderSyncRequest) {
 	// 新一轮同步取代本连接该类型的旧轮：清理旧轮残留的下行分页条目
-	syncDownloadDropStale(connDone(c), "folder", params.Context)
+	syncDownloadDropStale(c.User.UID, connDone(c), "folder", params.Context)
 	ctx := c.Context()
 	uid := c.User.UID
 
@@ -260,7 +261,8 @@ func (h *FolderWSHandler) doFolderSync(c *pkgapp.WebsocketClient, params *dto.Fo
 
 	// Record sync start time before querying to avoid missing writes that occur during query processing.
 	// 查询前记录同步开始时间，防止查询处理期间的写入被遗漏（经典增量同步快照时间戳方案）。
-	syncStartTime := timex.Now().UnixMilli()
+	// 水位压到本进程在途写开始之前，保证已取时间戳但尚未提交的写入下轮能被严格 > 查询读到。
+	syncStartTime := synccursor.BeforeRead(c.User.UID)
 
 	list, err := folderSvc.ListByUpdatedTimestamp(ctx, uid, params.Vault, params.LastTime)
 	if err != nil {
@@ -392,7 +394,7 @@ func (h *FolderWSHandler) doFolderSync(c *pkgapp.WebsocketClient, params *dto.Fo
 			Window:       window,
 		}
 		entry.ConnDone = connDone(c)
-		syncDownloadStore(params.Context, "folder", entry)
+		syncDownloadStore(c.User.UID, params.Context, "folder", entry)
 		// 默认不自动发送，等待客户端拉取
 	}
 
@@ -417,15 +419,7 @@ func (h *FolderWSHandler) FolderSyncPageAck(c *pkgapp.WebsocketClient, msg *pkga
 		return
 	}
 
-	entry, ok := syncDownloadGet(params.Context, "folder")
-	if !ok {
-		h.App.Logger().Warn("FolderSyncPageAck: sync download entry not found",
-			zap.String(logpkg.FieldTraceID, c.TraceID),
-			zap.String("context", params.Context))
-		return
-	}
-
-	handlePageAck(c, entry, params.PageIndex, "folder", h.App.Logger(), c.TraceID)
+	handleSyncDownloadAck(c, params, "folder", h.App.Logger())
 }
 
 // FolderModify handles folder modification/creation

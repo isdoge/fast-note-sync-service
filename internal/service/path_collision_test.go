@@ -13,6 +13,7 @@ import (
 	"github.com/haierkeys/fast-note-sync-service/internal/domain"
 	domainmocks "github.com/haierkeys/fast-note-sync-service/internal/domain/mocks"
 	"github.com/haierkeys/fast-note-sync-service/internal/dto"
+	"github.com/haierkeys/fast-note-sync-service/internal/model"
 	"github.com/haierkeys/fast-note-sync-service/internal/service"
 	servicemocks "github.com/haierkeys/fast-note-sync-service/internal/service/mocks"
 	"github.com/haierkeys/fast-note-sync-service/pkg/util"
@@ -26,6 +27,30 @@ import (
 // 真实仓储验证碰撞路径的生命周期；辅助服务不访问磁盘，也不启动监听端口。
 func collisionServices(t *testing.T) (service.NoteService, service.FileService, service.FolderService, domain.NoteRepository, domain.FileRepository, domain.FolderRepository) {
 	t.Helper()
+	ns, fs, ds, nr, fr, dr, _, _ := collisionServicesWithDAO(t)
+	return ns, fs, ds, nr, fr, dr
+}
+
+// recordingSyncLog 记录 RecycleClear 等路径写入的同步日志，供用例核对「元数据查询确实拿到了行」。
+type recordingSyncLog struct{ paths []string }
+
+func (r *recordingSyncLog) Log(uid, vaultID int64, logType domain.SyncLogType, action domain.SyncLogAction, changedFields, path, pathHash, clientType, clientName, clientVersion string, size int64) {
+	if logType == domain.SyncLogTypeNote && action == domain.SyncLogActionDelete {
+		r.paths = append(r.paths, path)
+	}
+}
+
+func (r *recordingSyncLog) List(ctx context.Context, uid, vaultID int64, logType, action, keyword string, page, pageSize int) ([]*dto.SyncLogDTO, int64, error) {
+	return nil, 0, nil
+}
+func (r *recordingSyncLog) CleanupByTime(ctx context.Context, cutoffTime int64) error { return nil }
+func (r *recordingSyncLog) Shutdown(ctx context.Context) error                        { return nil }
+
+// collisionServicesWithDAO 同 collisionServices，但额外返回底层 *dao.Dao 与注入的同步日志记录器，
+// 供需要直接写用户库构造幽灵行、或核对日志内容的用例使用。
+func collisionServicesWithDAO(t *testing.T) (service.NoteService, service.FileService, service.FolderService, domain.NoteRepository, domain.FileRepository, domain.FolderRepository, *dao.Dao, *recordingSyncLog) {
+	t.Helper()
+	log := &recordingSyncLog{}
 	wd, err := os.Getwd()
 	require.NoError(t, err)
 	require.NoError(t, os.Chdir(t.TempDir()))
@@ -57,7 +82,7 @@ func collisionServices(t *testing.T) (service.NoteService, service.FileService, 
 			}
 		})
 	}
-	return service.NewNoteService(nil, nr, nil, nil, fr, share, nil, v, f, nil, nil, nil, nil), service.NewFileService(nil, fr, nr, v, f, nil, nil, nil, nil), service.NewFolderService(dr, nr, fr, v, nil, nil, nil, nil), nr, fr, dr
+	return service.NewNoteService(nil, nr, nil, nil, fr, share, nil, v, f, nil, nil, log, nil), service.NewFileService(nil, fr, nr, v, f, nil, nil, nil, nil), service.NewFolderService(dr, nr, fr, v, nil, nil, nil, nil), nr, fr, dr, d, log
 }
 
 func TestPathCollisionNoteLifecycle(t *testing.T) {
@@ -327,6 +352,61 @@ func TestPathCollisionRecycleClear(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// 回收站清空走元数据查询：缺 content.txt 的幽灵笔记（直接插库、未经 Create 落盘）
+// 既能按精确路径清空，也能随「清空全部」一起清掉，不会因读正文失败而中断；
+// 同哈希碰撞时只清请求路径，另一条保持原样；存活行不受影响。
+func TestPathCollisionRecycleClearGhostRows(t *testing.T) {
+	for _, mode := range []string{"exactPath", "all"} {
+		t.Run(mode, func(t *testing.T) {
+			n, _, _, nr, _, _, d, syncLog := collisionServicesWithDAO(t)
+			ctx := context.Background()
+			h := util.EncodeHash32("Aa.md")
+			rows := []model.Note{
+				{VaultID: 1, Action: "delete", Path: "Aa.md", PathHash: h, ContentHash: "A"},
+				{VaultID: 1, Action: "delete", Path: "BB.md", PathHash: h, ContentHash: "B"},
+				{VaultID: 1, Action: "create", Path: "live.md", PathHash: util.EncodeHash32("live.md"), ContentHash: "L"},
+			}
+			userDB := d.ResolveDB("user_1")
+			require.NoError(t, userDB.AutoMigrate(&model.Note{}))
+			require.NoError(t, userDB.Create(&rows).Error)
+
+			// 前置：这些行确实缺正文文件，原读正文方法会报错。
+			_, err := nr.GetByID(ctx, rows[1].ID, 1)
+			require.ErrorIs(t, err, os.ErrNotExist)
+
+			params := &dto.NoteRecycleClearRequest{Vault: "v"}
+			if mode == "exactPath" {
+				params.Path, params.PathHash = "BB.md", h
+			}
+			require.NoError(t, n.RecycleClear(ctx, 1, params))
+
+			wantA := int64(0)
+			if mode == "all" {
+				wantA = 2
+			}
+			a, err := nr.GetMetaByID(ctx, rows[0].ID, 1)
+			require.NoError(t, err)
+			b, err := nr.GetMetaByID(ctx, rows[1].ID, 1)
+			require.NoError(t, err)
+			live, err := nr.GetMetaByID(ctx, rows[2].ID, 1)
+			require.NoError(t, err)
+			require.Equal(t, wantA, a.Rename)
+			require.Equal(t, int64(2), b.Rename)
+			require.Equal(t, int64(1), b.ContentPurged)
+			require.Equal(t, int64(0), live.Rename)
+			require.Equal(t, domain.NoteActionCreate, live.Action)
+
+			// 日志里记录的正是元数据查到的那几行：读正文的旧查询在幽灵行上会报错被吞掉，
+			// 这里就会一条都记不到，以此证明服务层走的是元数据查询。
+			if mode == "exactPath" {
+				require.Equal(t, []string{"BB.md"}, syncLog.paths)
+			} else {
+				require.ElementsMatch(t, []string{"Aa.md", "BB.md"}, syncLog.paths)
+			}
+		})
 	}
 }
 

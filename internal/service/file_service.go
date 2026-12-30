@@ -240,7 +240,7 @@ func (s *fileService) UpdateCheck(ctx context.Context, uid int64, params *dto.Fi
 
 		// Check if content is consistent
 		// 检查内容是否一致
-		if file.ContentHash == params.ContentHash {
+		if file.ContentHash == params.ContentHash && !sameSampleForcedWrite(params.Baseline, file.Size) {
 			mode, fileDTO := s.reconcileContentEqual(ctx, uid, file, params)
 			return mode, fileDTO, nil
 		}
@@ -263,7 +263,7 @@ func (s *fileService) UpdateCheck(ctx context.Context, uid int64, params *dto.Fi
 				zap.String(logger.FieldMethod, "FileService.UpdateCheck"),
 				zap.Error(aerr),
 			)
-		} else if aligned {
+		} else if aligned && !sameSampleForcedWrite(params.Baseline, file.Size) {
 			mode, fileDTO := s.reconcileContentEqual(ctx, uid, file, params)
 			return mode, fileDTO, nil
 		}
@@ -271,6 +271,23 @@ func (s *fileService) UpdateCheck(ctx context.Context, uid int64, params *dto.Fi
 		return "UpdateContent", s.domainToDTO(file), nil
 	}
 	return "Create", nil, nil
+}
+
+// sameSampleForcedWrite reports whether a content-equal check must still be treated as
+// a real upload. Files above util.FileHashSampleCoverage are identified by a hash that
+// samples only part of their bytes, so two different payloads can share one hash. When
+// the user explicitly resolved a conflict (keep local / keep both) the client needs
+// those new bytes stored even if the sample matches; the write then goes through the
+// ordinary revision-guarded commit (a missing or stale BaseRevision is rejected there,
+// never bypassed). Ordinary same-hash checks, files still fully sampled (at or below
+// the coverage bound) and the legacy hash bridge are untouched.
+// sameSampleForcedWrite 判断“哈希一致”是否仍须按真正上传处理。超过 util.FileHashSampleCoverage
+// 的文件只采样部分字节，不同内容可能得到同一哈希。用户显式解决冲突（保留本地 / 保留双份）
+// 时，即使采样相同也必须把新字节真正写入；该写入走常规的版本令牌条件提交（缺失或过期的
+// BaseRevision 在那里被拒绝，绝不绕过）。常规同哈希免传、仍被完整采样的文件（不超过覆盖
+// 上限）与旧哈希桥接不受影响。
+func sameSampleForcedWrite(baseline *dto.BaselineCommit, serverSize int64) bool {
+	return baseline != nil && baseline.IsConflictResolved && serverSize > util.FileHashSampleCoverage
 }
 
 // reconcileContentEqual handles the case where the server and client agree on content.
@@ -400,13 +417,14 @@ func (s *fileService) UpdateOrCreate(ctx context.Context, uid int64, params *dto
 			isNew = false
 			// Check if content is consistent, excluding files marked as deleted
 			// 检查内容是否一致,排除掉已被标记删除的文件
-			if mtimeCheck && file.Action != domain.FileActionDelete && file.Mtime == params.Mtime && file.ContentHash == params.ContentHash {
+			forced := sameSampleForcedWrite(params.Baseline, file.Size)
+			if mtimeCheck && !forced && file.Action != domain.FileActionDelete && file.Mtime == params.Mtime && file.ContentHash == params.ContentHash {
 				return &result{isNew: isNew, dto: s.domainToDTO(file)}, nil
 			}
 
 			// If content is consistent but modification time is different, only update modification time
 			// 检查内容是否一致但修改时间不同，则只更新修改时间（墓碑记录不走此分支，须经下方墓碑闸门）
-			if mtimeCheck && file.Action != domain.FileActionDelete && file.Mtime < params.Mtime && file.ContentHash == params.ContentHash {
+			if mtimeCheck && !forced && file.Action != domain.FileActionDelete && file.Mtime < params.Mtime && file.ContentHash == params.ContentHash {
 				err := s.fileRepo.UpdateActionMtime(ctx, domain.FileActionModify, params.Mtime, file.ID, uid)
 				if err != nil {
 					return nil, code.ErrorDBQuery.WithDetails(err.Error())

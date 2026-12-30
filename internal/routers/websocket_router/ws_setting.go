@@ -6,6 +6,7 @@ import (
 
 	"github.com/haierkeys/fast-note-sync-service/internal/app"
 	"github.com/haierkeys/fast-note-sync-service/internal/dto"
+	"github.com/haierkeys/fast-note-sync-service/internal/synccursor"
 	pkgapp "github.com/haierkeys/fast-note-sync-service/pkg/app"
 	"github.com/haierkeys/fast-note-sync-service/pkg/code"
 	"github.com/haierkeys/fast-note-sync-service/pkg/convert"
@@ -373,7 +374,7 @@ func (h *SettingWSHandler) SettingSync(c *pkgapp.WebsocketClient, msg *pkgapp.We
 
 func (h *SettingWSHandler) doSettingSync(c *pkgapp.WebsocketClient, params *dto.SettingSyncRequest) {
 	// 新一轮同步取代本连接该类型的旧轮：清理旧轮残留的下行分页条目
-	syncDownloadDropStale(connDone(c), "setting", params.Context)
+	syncDownloadDropStale(c.User.UID, connDone(c), "setting", params.Context)
 	ctx := c.Context()
 
 	pkgapp.NoteModifyLog(c.TraceID, c.User.UID, "SettingSync", "", params.Vault)
@@ -384,7 +385,8 @@ func (h *SettingWSHandler) doSettingSync(c *pkgapp.WebsocketClient, params *dto.
 
 	// Record sync start time before querying to avoid missing writes that occur during query processing.
 	// 查询前记录同步开始时间，防止查询处理期间的写入被遗漏（经典增量同步快照时间戳方案）。
-	syncStartTime := timex.Now().UnixMilli()
+	// 水位压到本进程在途写开始之前，保证已取时间戳但尚未提交的写入下轮能被严格 > 查询读到。
+	syncStartTime := synccursor.BeforeRead(c.User.UID)
 
 	list, err := settingSvc.Sync(ctx, c.User.UID, params)
 	if err != nil {
@@ -762,7 +764,7 @@ func (h *SettingWSHandler) doSettingSync(c *pkgapp.WebsocketClient, params *dto.
 			Window:       window,
 		}
 		entry.ConnDone = connDone(c)
-		syncDownloadStore(params.Context, "setting", entry)
+		syncDownloadStore(c.User.UID, params.Context, "setting", entry)
 		// 默认不自动发送，等待客户端拉取
 	}
 
@@ -789,15 +791,7 @@ func (h *SettingWSHandler) SettingSyncPageAck(c *pkgapp.WebsocketClient, msg *pk
 		return
 	}
 
-	entry, ok := syncDownloadGet(params.Context, "setting")
-	if !ok {
-		h.App.Logger().Warn("SettingSyncPageAck: sync download entry not found",
-			zap.String(logger.FieldTraceID, c.TraceID),
-			zap.String("context", params.Context))
-		return
-	}
-
-	handlePageAck(c, entry, params.PageIndex, "setting", h.App.Logger(), c.TraceID)
+	handleSyncDownloadAck(c, params, "setting", h.App.Logger())
 }
 
 

@@ -273,7 +273,7 @@ func TestMCPNoteHistoryRestore_CrossVaultRejected(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, result.IsError)
 	require.Contains(t, result.Content[0].(mcp.TextContent).Text, "vault access restricted")
-	historySvc.AssertNotCalled(t, "RestoreFromHistory", mock.Anything, mock.Anything, mock.Anything)
+	historySvc.AssertNotCalled(t, "RestoreFromHistory", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 }
 
 // note_history_restore 正常路径：同库允许恢复并返回 note。
@@ -289,7 +289,7 @@ func TestMCPNoteHistoryRestore_SameVault(t *testing.T) {
 		Return(&dto.NoteHistoryDTO{ID: 7, VaultID: 1, Path: "a.md"}, nil).Once()
 	vaultSvc.On("Get", mock.Anything, int64(1), int64(1)).
 		Return(&dto.VaultDTO{ID: 1, Name: "vault-a"}, nil).Maybe()
-	historySvc.On("RestoreFromHistory", mock.Anything, int64(1), int64(7)).
+	historySvc.On("RestoreFromHistory", mock.Anything, int64(1), int64(7), "vault-a").
 		Return(&dto.NoteDTO{Path: "a.md", Revision: "rev-restored"}, nil).Once()
 
 	result, err := callMCPTool(mcpToolCtxWithVaults("p:mcp c:t f:note_w", "vault-a"), srv, "note_history_restore", map[string]any{"id": float64(7)})

@@ -43,11 +43,11 @@
 | `default-page-size` | int | `10` | 默认分页条数。 |
 | `max-page-size` | int | `100` | 分页条数上限。 |
 | `default-context-timeout` | int 秒 | `60` | 请求上下文默认超时。 |
-| `temp-path` | path | `storage/temp` | 上传等临时文件目录；需要独立临时盘时改。 |
+| `temp-path` | path | `storage/temp` | 请使用专用临时目录。启动时清理修改时间超过 2 小时的普通文件和清理后为空的旧目录，保留根目录。 |
 | `is-return-sussess` | bool | `false` | 是否返回成功详情消息；键名拼写必须照写。 |
-| `soft-delete-retention-time` | duration | `90d` | 软删除笔记保留期；`0` 永久保留。 |
-| `sync-log-retention-time` | duration | `30d` | 同步日志保留期。 |
-| `history-keep-versions` | int | `100` | 每篇笔记保留的历史版本数；显式 `0` 不清理。 |
+| `soft-delete-retention-time` | duration | `90d` | 回收站保留期。设为 `0` 或空字符串会停用到期清理，日志仍按自己的保留期处理。 |
+| `sync-log-retention-time` | duration | `30d` | 同步日志保留期。设为 `0` 或空字符串会停用日志清理。 |
+| `history-keep-versions` | int | `100` | 每篇笔记的历史保留版本数。显式 `0` 关闭版本裁剪，已删笔记过期或手动清空回收站时仍会移除关联历史。 |
 | `history-save-delay` | duration | `10s` | 历史保存延迟。 |
 | `upload-session-timeout` | duration | `1d` | 上传会话超时；长中断上传需要更长恢复窗口时调整。 |
 | `file-chunk-size` | size | `512KB` | 文件上下行分片大小。 |

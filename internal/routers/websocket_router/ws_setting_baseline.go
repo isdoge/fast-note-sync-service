@@ -2,11 +2,11 @@ package websocket_router
 
 import (
 	"github.com/haierkeys/fast-note-sync-service/internal/dto"
+	"github.com/haierkeys/fast-note-sync-service/internal/synccursor"
 	pkgapp "github.com/haierkeys/fast-note-sync-service/pkg/app"
 	"github.com/haierkeys/fast-note-sync-service/pkg/code"
 	"github.com/haierkeys/fast-note-sync-service/pkg/logger"
 	"github.com/haierkeys/fast-note-sync-service/pkg/safego"
-	"github.com/haierkeys/fast-note-sync-service/pkg/timex"
 	"go.uber.org/zap"
 )
 
@@ -16,14 +16,15 @@ import (
 // doSettingSyncBaseline 执行配置的基线模式决策引擎。新模式忽略旧 `cover` 标志：
 // 它绝不能绕过基线保护（#217 多设备双改被 mtime 静默覆盖）。
 func (h *SettingWSHandler) doSettingSyncBaseline(c *pkgapp.WebsocketClient, params *dto.SettingSyncRequest) {
-	syncDownloadDropStale(connDone(c), "setting", params.Context)
+	syncDownloadDropStale(c.User.UID, connDone(c), "setting", params.Context)
 	ctx := c.Context()
 	uid := c.User.UID
 
 	h.App.VaultService.GetOrCreate(ctx, uid, params.Vault)
 	settingSvc := h.App.GetSettingService(c.ClientType(), c.ClientName(), c.ClientVersion())
 
-	syncStartTime := timex.Now().UnixMilli()
+	// 水位压到本进程在途写开始之前，保证已取时间戳但尚未提交的写入下轮能被严格 > 查询读到。
+	syncStartTime := synccursor.BeforeRead(uid)
 	list, err := settingSvc.Sync(ctx, uid, params)
 	if err != nil {
 		h.respondError(c, code.ErrorSettingListFailed, err, "websocket_router.setting.SettingSync.Sync")
@@ -268,7 +269,7 @@ func (h *SettingWSHandler) doSettingSyncBaseline(c *pkgapp.WebsocketClient, para
 			Window:       window,
 		}
 		entry.ConnDone = connDone(c)
-		syncDownloadStore(params.Context, "setting", entry)
+		syncDownloadStore(uid, params.Context, "setting", entry)
 	}
 
 	c.ToResponse(code.Success.WithData(dto.SettingSyncEndMessage{

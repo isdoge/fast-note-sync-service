@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/haierkeys/fast-note-sync-service/internal/app"
 	"github.com/haierkeys/fast-note-sync-service/internal/dto"
+	"github.com/haierkeys/fast-note-sync-service/internal/synccursor"
 	pkgapp "github.com/haierkeys/fast-note-sync-service/pkg/app"
 	"github.com/haierkeys/fast-note-sync-service/pkg/code"
 	"github.com/haierkeys/fast-note-sync-service/pkg/logger"
@@ -74,6 +75,20 @@ type FileUploadBinaryChunkSession struct {
 	BaseHashMissing     bool   // No trusted content baseline // 没有可信内容基线
 	BaseRevision        string // Server revision of the baseline // 基线的服务端版本令牌
 	IsConflictResolved  bool   // User resolved a conflict // 用户已解决冲突
+}
+
+// largeFileResolvedSession reports an upload session created by an explicit conflict
+// resolution on a partially sampled large file (above util.FileHashSampleCoverage).
+// Its bytes differ from the active payload even though the sampled hash is identical,
+// so it must never be merged with another in-flight session for the same path: such a
+// session always starts fresh, and ordinary requests never reuse it. Fully sampled
+// files and ordinary resumable uploads are unaffected.
+// largeFileResolvedSession 判定“部分采样大文件（超过 util.FileHashSampleCoverage）的显式冲突
+// 解决”上传会话。其字节与活跃附件不同但采样哈希相同，因此绝不能与同路径的其它在途会话
+// 混合：这类会话总是全新创建，普通请求也不复用它。完整采样的文件与普通断点续传不受影响。
+// 调用方须持有 s.mu。
+func (s *FileUploadBinaryChunkSession) largeFileResolvedSession() bool {
+	return s.IsConflictResolved && s.Size > util.FileHashSampleCoverage
 }
 
 func (s *FileUploadBinaryChunkSession) Cleanup() {
@@ -945,7 +960,7 @@ func (h *FileWSHandler) FileSync(c *pkgapp.WebsocketClient, msg *pkgapp.WebSocke
 
 func (h *FileWSHandler) doFileSync(c *pkgapp.WebsocketClient, params *dto.FileSyncRequest) {
 	// 新一轮同步取代本连接该类型的旧轮：清理旧轮残留的下行分页条目
-	syncDownloadDropStale(connDone(c), "file", params.Context)
+	syncDownloadDropStale(c.User.UID, connDone(c), "file", params.Context)
 	ctx := c.Context()
 
 	pkgapp.NoteModifyLog(c.TraceID, c.User.UID, "FileSync", "", params.Vault)
@@ -959,7 +974,8 @@ func (h *FileWSHandler) doFileSync(c *pkgapp.WebsocketClient, params *dto.FileSy
 
 	// Record sync start time before querying to avoid missing writes that occur during query processing.
 	// 查询前记录同步开始时间，防止查询处理期间的写入被遗漏（经典增量同步快照时间戳方案）。
-	syncStartTime := timex.Now().UnixMilli()
+	// 水位压到本进程在途写开始之前，保证已取时间戳但尚未提交的写入下轮能被严格 > 查询读到。
+	syncStartTime := synccursor.BeforeRead(c.User.UID)
 
 	list, err := fileService.ListByLastTime(ctx, c.User.UID, params)
 
@@ -1365,7 +1381,7 @@ func (h *FileWSHandler) doFileSync(c *pkgapp.WebsocketClient, params *dto.FileSy
 			Window:       window,
 		}
 		entry.ConnDone = connDone(c)
-		syncDownloadStore(params.Context, "file", entry)
+		syncDownloadStore(c.User.UID, params.Context, "file", entry)
 		// 默认不自动发送，等待客户端拉取
 	}
 
@@ -1392,15 +1408,7 @@ func (h *FileWSHandler) FileSyncPageAck(c *pkgapp.WebsocketClient, msg *pkgapp.W
 		return
 	}
 
-	entry, ok := syncDownloadGet(params.Context, "file")
-	if !ok {
-		h.App.Logger().Warn("FileSyncPageAck: sync download entry not found",
-			zap.String(logger.FieldTraceID, c.TraceID),
-			zap.String("context", params.Context))
-		return
-	}
-
-	handlePageAck(c, entry, params.PageIndex, "file", h.App.Logger(), c.TraceID)
+	handleSyncDownloadAck(c, params, "file", h.App.Logger())
 }
 
 // cleanupSession cleans up discarded upload sessions due to completion or timeout.
@@ -1476,7 +1484,10 @@ func (h *FileWSHandler) handleFileUploadSessionCreate(c *pkgapp.WebsocketClient,
 			// A session whose last chunk was already written is finishing: reusing it
 			// would leave the client waiting for an ack that never comes.
 			finished := session.isCompleted || (session.TotalChunks > 0 && session.UploadedChunks >= session.TotalChunks)
-			reusable := !finished && session.ContentHash == contentHash && session.Vault == vault && session.Size == size
+			// 显式解决大附件的半包不复用：采样相同但字节可能不同，混入会写出损坏文件。
+			// A half-written explicit-resolution large attachment is never reused: the sample
+			// matches but the bytes may differ, and merging them would corrupt the file.
+			reusable := !finished && !session.largeFileResolvedSession() && session.ContentHash == contentHash && session.Vault == vault && session.Size == size
 			if reusable {
 				// Context 无条件覆盖（含清空）：上一轮被取消/重连淘汰后，新请求不带
 				// context 时必须清掉旧值，否则完成 ack 会带着已作废的 context 被插件丢弃。

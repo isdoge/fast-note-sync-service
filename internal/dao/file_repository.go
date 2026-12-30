@@ -622,6 +622,14 @@ func (r *fileRepository) List(ctx context.Context, vaultID int64, page, pageSize
 	if sortBy != "path" {
 		orderExprs = append(orderExprs, u.Path)
 	}
+	// 追加主键作为次序键，保证同值行在分页时顺序稳定、不重复不遗漏。
+	// Append the primary key as a tie-breaker so rows with equal sort keys have a
+	// stable order across pages (no duplicates or gaps).
+	if strings.ToLower(sortOrder) == "asc" {
+		orderExprs = append(orderExprs, u.ID)
+	} else {
+		orderExprs = append(orderExprs, u.ID.Desc())
+	}
 
 	modelList, err := q.Order(orderExprs...).
 		Limit(pageSize).
@@ -678,7 +686,7 @@ func (r *fileRepository) ListByUpdatedTimestampPage(ctx context.Context, timesta
 	query := u.WithContext(ctx).Where(
 		u.VaultID.Eq(vaultID),
 		u.UpdatedTimestamp.Gt(timestamp),
-	).Order(u.UpdatedTimestamp.Desc())
+	).Order(u.UpdatedTimestamp.Desc(), u.ID.Desc())
 
 	var mList []*model.File
 	var err error
@@ -688,6 +696,66 @@ func (r *fileRepository) ListByUpdatedTimestampPage(ctx context.Context, timesta
 		mList, err = query.Find()
 	}
 
+	if err != nil {
+		return nil, err
+	}
+
+	var list []*domain.File
+	for _, m := range mList {
+		list = append(list, r.toDomain(m, uid))
+	}
+	return list, nil
+}
+
+// ListLiveByIDBefore retrieves live files (excluding deleted) ordered by id desc using a
+// keyset cursor: only rows with id < beforeID are returned (beforeID <= 0 starts from the
+// largest id). This keeps long backup walks from skipping unmodified resources when rows
+// already read are removed or sort fields change between pages.
+// ListLiveByIDBefore 按主键降序读取存活附件（排除删除），只返回 id < beforeID 的行
+// （beforeID <= 0 时从最大 id 开始）。用于备份长遍历，页间已读行被移除或排序字段变化
+// 都不会漏读未变资源。
+func (r *fileRepository) ListLiveByIDBefore(ctx context.Context, vaultID, uid, beforeID int64, limit int) ([]*domain.File, error) {
+	u := r.file(uid).File
+	q := u.WithContext(ctx).Where(
+		u.VaultID.Eq(vaultID),
+		u.Action.Neq(string(domain.FileActionDelete)),
+	)
+	if beforeID > 0 {
+		q = q.Where(u.ID.Lt(beforeID))
+	}
+	if limit > 0 {
+		q = q.Limit(limit)
+	}
+	mList, err := q.Order(u.ID.Desc()).Find()
+	if err != nil {
+		return nil, err
+	}
+
+	var list []*domain.File
+	for _, m := range mList {
+		list = append(list, r.toDomain(m, uid))
+	}
+	return list, nil
+}
+
+// ListUpdatedByIDBefore retrieves files updated after timestamp (including delete
+// tombstones) ordered by id desc using a keyset cursor: only rows with id < beforeID are
+// returned (beforeID <= 0 starts from the largest id).
+// ListUpdatedByIDBefore 按主键降序读取 updated_timestamp > timestamp 的附件（含删除墓碑），
+// 只返回 id < beforeID 的行（beforeID <= 0 时从最大 id 开始）。
+func (r *fileRepository) ListUpdatedByIDBefore(ctx context.Context, timestamp, vaultID, uid, beforeID int64, limit int) ([]*domain.File, error) {
+	u := r.file(uid).File
+	q := u.WithContext(ctx).Where(
+		u.VaultID.Eq(vaultID),
+		u.UpdatedTimestamp.Gt(timestamp),
+	)
+	if beforeID > 0 {
+		q = q.Where(u.ID.Lt(beforeID))
+	}
+	if limit > 0 {
+		q = q.Limit(limit)
+	}
+	mList, err := q.Order(u.ID.Desc()).Find()
 	if err != nil {
 		return nil, err
 	}

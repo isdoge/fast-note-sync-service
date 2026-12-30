@@ -558,11 +558,11 @@ func (s *shareService) ListShares(ctx context.Context, uid int64, sortBy string,
 		}
 	}
 
-	// Batch query notes and build id→note map
-	// 批量查询 notes，建立 id→note 映射
+	// Batch query notes metadata (no disk content reads) and build id→note map
+	// 批量查询 notes 元数据（不读磁盘正文），建立 id→note 映射
 	noteMap := make(map[int64]*domain.Note)
 	if len(noteIDs) > 0 {
-		notes, err := s.noteRepo.ListByIDs(ctx, noteIDs, uid)
+		notes, err := s.noteRepo.ListByIDsMeta(ctx, noteIDs, uid)
 		if err != nil {
 			s.logger.Warn("ListShares: batch query notes failed", zap.Error(err))
 		} else {
@@ -660,7 +660,7 @@ func (s *shareService) GetShareVaultName(ctx context.Context, uid int64, id int6
 func (s *shareService) shareVaultName(ctx context.Context, uid int64, share *domain.UserShare) (string, error) {
 	switch share.ResType {
 	case "note":
-		note, err := s.noteRepo.GetByID(ctx, share.ResID, uid)
+		note, err := s.noteRepo.GetMetaByID(ctx, share.ResID, uid)
 		if err != nil {
 			return "", err
 		}
@@ -795,7 +795,7 @@ func (s *shareService) CreateShortLink(ctx context.Context, uid int64, vaultName
 	title := ""
 	switch share.ResType {
 	case "note":
-		if note, err := s.noteRepo.GetByID(ctx, share.ResID, uid); err == nil && note != nil {
+		if note, err := s.noteRepo.GetMetaByID(ctx, share.ResID, uid); err == nil && note != nil {
 			title = strings.TrimSuffix(filepath.Base(note.Path), ".md")
 		}
 	case "file":
@@ -846,9 +846,10 @@ func (s *shareService) GetActiveNotePathsByVault(ctx context.Context, uid int64,
 		return []string{}, nil
 	}
 
-	// Step 2: batch query notes from notes DB, filter by vault and non-deleted action
-	// 步骤2：从 notes 库批量查笔记，按 vault 和非删除状态过滤
-	notes, err := s.noteRepo.ListByIDs(ctx, noteIDs, uid)
+	// Step 2: batch query note metadata from notes DB (no disk content reads),
+	// filter by vault and non-deleted action
+	// 步骤2：从 notes 库批量查笔记元数据（不读磁盘正文），按 vault 和非删除状态过滤
+	notes, err := s.noteRepo.ListByIDsMeta(ctx, noteIDs, uid)
 	if err != nil {
 		return nil, err
 	}

@@ -35,6 +35,11 @@ var errNoUpdates = errors.New("no updates found")
 // 需与 scripts/db.sql 的设计意图及 model.BackupConfig.RetentionDays 的 gorm 默认值保持一致。
 const DefaultRetentionDays = 10
 
+// backupResourcePageSize is the number of notes/attachments fetched per batch
+// while iterating vault resources, bounding peak memory for large vaults.
+// backupResourcePageSize 是遍历库内资源时每批读取的笔记/附件数量，用于限制大库内存峰值。
+const backupResourcePageSize = 200
+
 // BackupService defines the business service interface for Backup
 // 定义备份业务服务接口
 type BackupService interface {
@@ -1098,28 +1103,75 @@ func (s *backupService) syncFiles(ctx context.Context, uid, vaultID, configId in
 type resourceAction func(v *domain.Vault, path string, isNote bool, content []byte, localSize int64, localPath string, mtime time.Time, isDeleted bool) error // resourceAction 定义资源处理动作 // resourceAction defines resource processing action
 
 // forEachResource Iterate through all resources (notes and attachments) in the specified vault
-// 遍历指定 Vault 中的所有资源 (笔记和附件)
+// 遍历指定 Vault 中的所有资源 (笔记和附件)。
+// 每批最多 backupResourcePageSize 条，按不可变主键降序做游标翻页（下一页严格小于上页末 ID），
+// 页间已读行被删除或排序字段变化时不会漏掉未变的资源，也不持事务做外部 IO。
 func (s *backupService) forEachResource(ctx context.Context, uid int64, v *domain.Vault, incremental bool, lastRun time.Time, action resourceAction) error {
 	// Check context before processing
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	incrementalWalk := incremental && !lastRun.IsZero()
+	sinceTs := lastRun.UnixMilli()
 
-	// 1. Handle notes
-	// 1. 处理笔记
-	var notes []*domain.Note
-	var err error
-	if incremental && !lastRun.IsZero() {
-		notes, err = s.noteRepo.ListByUpdatedTimestamp(ctx, lastRun.UnixMilli(), v.ID, uid)
-	} else {
-		// List notes // 列出笔记
-		// List(ctx, vaultID, page, pageSize, uid, keyword, isDeleted, sort, isAsc, tag, folder)
-		notes, err = s.noteRepo.List(ctx, v.ID, 1, 1000000, uid, "", false, "", false, "", "", nil)
+	// 1. Handle notes in keyset-paginated batches
+	// 1. 按主键游标分批处理笔记
+	beforeID := int64(0)
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		var notes []*domain.Note
+		var err error
+		if incrementalWalk {
+			notes, err = s.noteRepo.ListUpdatedByIDBefore(ctx, sinceTs, v.ID, uid, beforeID, backupResourcePageSize)
+		} else {
+			notes, err = s.noteRepo.ListLiveByIDBefore(ctx, v.ID, uid, beforeID, backupResourcePageSize)
+		}
+		if err != nil {
+			return err
+		}
+		if err := s.processResourceNotes(ctx, v, notes, action); err != nil {
+			return err
+		}
+		if len(notes) < backupResourcePageSize {
+			break
+		}
+		beforeID = notes[len(notes)-1].ID
 	}
 
-	if err != nil {
-		return err
+	// 2. Handle attachments in keyset-paginated batches
+	// 2. 按主键游标分批处理附件
+	beforeID = 0
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		var files []*domain.File
+		var err error
+		if incrementalWalk {
+			files, err = s.fileRepo.ListUpdatedByIDBefore(ctx, sinceTs, v.ID, uid, beforeID, backupResourcePageSize)
+		} else {
+			files, err = s.fileRepo.ListLiveByIDBefore(ctx, v.ID, uid, beforeID, backupResourcePageSize)
+		}
+		if err != nil {
+			return err
+		}
+		if err := s.processResourceFiles(ctx, v, files, action); err != nil {
+			return err
+		}
+		if len(files) < backupResourcePageSize {
+			break
+		}
+		beforeID = files[len(files)-1].ID
 	}
+
+	return nil
+}
+
+// processResourceNotes dispatches one batch of notes to the resource action.
+// processResourceNotes 把一批笔记交给资源处理动作。
+func (s *backupService) processResourceNotes(ctx context.Context, v *domain.Vault, notes []*domain.Note, action resourceAction) error {
 	for _, n := range notes {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -1132,19 +1184,12 @@ func (s *backupService) forEachResource(ctx context.Context, uid int64, v *domai
 			return err
 		}
 	}
+	return nil
+}
 
-	// 2. Handle attachments
-	// 2. 处理附件
-	var files []*domain.File
-	if incremental && !lastRun.IsZero() {
-		files, err = s.fileRepo.ListByUpdatedTimestamp(ctx, lastRun.UnixMilli(), v.ID, uid)
-	} else {
-		files, err = s.fileRepo.List(ctx, v.ID, 1, 1000000, uid, "", false, "", "")
-	}
-
-	if err != nil {
-		return err
-	}
+// processResourceFiles dispatches one batch of attachments to the resource action.
+// processResourceFiles 把一批附件交给资源处理动作。
+func (s *backupService) processResourceFiles(ctx context.Context, v *domain.Vault, files []*domain.File, action resourceAction) error {
 	for _, f := range files {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -1160,7 +1205,6 @@ func (s *backupService) forEachResource(ctx context.Context, uid int64, v *domai
 			return err
 		}
 	}
-
 	return nil
 }
 

@@ -73,6 +73,9 @@ const (
 	// FileHashSliceSize defines the size of each sampled slice of large files (5MB)
 	// FileHashSliceSize 定义大文件分段哈希时每段采样的大小 (5MB)
 	FileHashSliceSize = 5 * 1024 * 1024
+	// FileHashSampleCoverage is the largest size with no gaps between the three slices.
+	// 三段采样之间没有空隙的最大文件尺寸。覆盖所有字节不表示哈希不会碰撞。
+	FileHashSampleCoverage = 3 * FileHashSliceSize
 )
 
 // computeMidSliceStart returns the start offset of the middle sample slice for large

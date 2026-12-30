@@ -80,9 +80,16 @@ type NoteRepository interface {
 	// GetByID 根据ID获取笔记
 	GetByID(ctx context.Context, id, uid int64) (*Note, error)
 
+	// GetMetaByID 根据ID获取笔记元数据（不读取磁盘正文/快照文件）
+	GetMetaByID(ctx context.Context, id, uid int64) (*Note, error)
+
 	// GetByPathHash 根据路径哈希获取笔记（排除已删除）
 	// 哈希命中多个不同路径时返回 ErrAmbiguousPathHash；有路径时使用下方带路径的方法。
 	GetByPathHash(ctx context.Context, pathHash string, vaultID, uid int64) (*Note, error)
+
+	// GetMetaByPathHash 根据路径哈希获取笔记元数据（不读取磁盘正文/快照文件；includeDeleted 为 true 时包含已删除）
+	// 哈希命中多个不同路径时返回 ErrAmbiguousPathHash。
+	GetMetaByPathHash(ctx context.Context, pathHash string, vaultID, uid int64, includeDeleted bool) (*Note, error)
 
 	// 带完整路径的查询，碰撞路径互不影响。
 	GetByPathHashAndPath(ctx context.Context, pathHash, path string, vaultID, uid int64) (*Note, error)
@@ -92,6 +99,10 @@ type NoteRepository interface {
 
 	// 带完整路径的查询，碰撞路径互不影响。
 	GetByPathHashAndPathIncludeRecycle(ctx context.Context, pathHash, path string, vaultID, uid int64, isRecycle bool) (*Note, error)
+
+	// GetMetaByPathHashAndPathIncludeRecycle 按完整路径与路径哈希获取笔记元数据（不读取正文/快照文件），
+	// 状态过滤与歧义守卫与 GetByPathHashAndPathIncludeRecycle 一致。
+	GetMetaByPathHashAndPathIncludeRecycle(ctx context.Context, pathHash, path string, vaultID, uid int64, isRecycle bool) (*Note, error)
 
 	// GetAllByPathHash 根据路径哈希获取笔记（包含所有状态）
 	GetAllByPathHash(ctx context.Context, pathHash string, vaultID, uid int64) (*Note, error)
@@ -175,6 +186,10 @@ type NoteRepository interface {
 	// paths: 逗号分隔的精确路径列表，非空时忽略 keyword 做 IN 查询
 	List(ctx context.Context, vaultID int64, page, pageSize int, uid int64, keyword string, isRecycle bool, searchMode string, searchContent bool, sortBy string, sortOrder string, paths []string) ([]*Note, error)
 
+	// ListMeta 分页获取笔记元数据列表（不读取磁盘正文/快照文件）
+	// 过滤、排序、分页与 paths 精确路径筛选语义与 List 一致，只是不加载正文。
+	ListMeta(ctx context.Context, vaultID int64, page, pageSize int, uid int64, keyword string, isRecycle bool, searchMode string, searchContent bool, sortBy string, sortOrder string, paths []string) ([]*Note, error)
+
 	// ListCount 获取笔记数量
 	// searchMode: path(默认), content, regex
 	ListCount(ctx context.Context, vaultID, uid int64, keyword string, isRecycle bool, searchMode string, searchContent bool, paths []string) (int64, error)
@@ -185,6 +200,15 @@ type NoteRepository interface {
 	// ListByUpdatedTimestampPage 根据更新时间戳分页获取笔记列表
 	ListByUpdatedTimestampPage(ctx context.Context, timestamp, vaultID, uid int64, offset, limit int) ([]*Note, error)
 
+	// ListLiveByIDBefore 按主键降序读取存活笔记（排除删除/回收站），只返回 id < beforeID 的行
+	// （beforeID <= 0 时从最大 id 开始），最多 limit 条。
+	// 供全量备份等长遍历按主键游标翻页：页间已读行被删除或排序字段变化不会漏读未变资源。
+	ListLiveByIDBefore(ctx context.Context, vaultID, uid, beforeID int64, limit int) ([]*Note, error)
+
+	// ListUpdatedByIDBefore 按主键降序读取 updated_timestamp > timestamp 的笔记（含删除墓碑），
+	// 只返回 id < beforeID 的行（beforeID <= 0 时从最大 id 开始），最多 limit 条。
+	ListUpdatedByIDBefore(ctx context.Context, timestamp, vaultID, uid, beforeID int64, limit int) ([]*Note, error)
+
 	// ListByUpdatedTimestampMeta 根据更新时间戳获取笔记元数据列表（不读取正文/快照文件）
 	// 用于同步下发的差量比对路径，避免对未变更笔记做无谓的磁盘 IO
 	ListByUpdatedTimestampMeta(ctx context.Context, timestamp, vaultID, uid int64) ([]*Note, error)
@@ -194,6 +218,10 @@ type NoteRepository interface {
 
 	// ListContentUnchanged 获取内容未变更的笔记列表
 	ListContentUnchanged(ctx context.Context, uid int64) ([]*Note, error)
+
+	// ListContentUnchangedMeta 仅读取需要快照的笔记元数据（不读取磁盘正文/快照文件），
+	// 筛选条件与 ListContentUnchanged 一致；缺正文的幽灵笔记不再阻断整个用户的历史续扫。
+	ListContentUnchangedMeta(ctx context.Context, uid int64) ([]*Note, error)
 
 	// CountSizeSum 获取笔记数量和大小总和
 	CountSizeSum(ctx context.Context, vaultID, uid int64) (*CountSizeResult, error)
@@ -215,6 +243,9 @@ type NoteRepository interface {
 
 	// ListByIDs 根据ID列表获取笔记列表
 	ListByIDs(ctx context.Context, ids []int64, uid int64) ([]*Note, error)
+
+	// ListByIDsMeta 根据ID列表获取笔记元数据列表（不读取磁盘正文/快照文件）
+	ListByIDsMeta(ctx context.Context, ids []int64, uid int64) ([]*Note, error)
 
 	// SearchHits runs a full-text (Bleve) or path (LIKE) search and returns hits
 	// in rank order, each carrying the note row and the raw matched text.
